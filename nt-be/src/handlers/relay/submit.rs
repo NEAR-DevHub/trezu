@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::State,
+    extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
 
 use crate::{
     AppState,
-    auth::AuthUser,
+    auth::{AuthError, AuthUser},
     handlers::relay::{
         operations::{self, models::RelayProposalType},
         parse::{self, RelayError, RelayRequest, error_response},
@@ -38,10 +38,18 @@ use crate::{
 )]
 pub async fn relay_delegate_action(
     State(state): State<Arc<AppState>>,
-    auth_user: AuthUser,
+    auth_user: Result<AuthUser, AuthError>,
     headers: HeaderMap,
-    Json(relay_request): Json<RelayRequest>,
+    relay_request: Result<Json<RelayRequest>, JsonRejection>,
 ) -> Result<Response, RelayError> {
+    // Extractor rejections are taken as values so they leave through the same
+    // envelope as every other relay error; their text is only logged.
+    let auth_user = auth_user.map_err(|rejection| {
+        let (status, message) = rejection.status_and_message();
+        error_response(status, message)
+    })?;
+    let Json(relay_request) = relay_request
+        .map_err(|rejection| error_response(rejection.status(), rejection.body_text()))?;
     let RelayRequest {
         treasury_id,
         // Ignored: the sponsored storage is derived server-side from the parsed
