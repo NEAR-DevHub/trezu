@@ -67,6 +67,7 @@ import { useProposalKindLabel } from "../hooks/use-proposal-kind-label";
 import { useProposalsInsufficientBalance } from "../hooks/use-proposals-insufficient-balance";
 import { extractConfidentialRequestData } from "../utils/proposal-extractors";
 import { getProposalStatus, getProposalUIKind } from "../utils/proposal-utils";
+import { pruneUnselectable } from "../utils/selection-utils";
 import { ExpandedView } from "./expanded-view";
 import { ProposalStatusPill } from "./proposal-status-pill";
 import { ProposalTypeIcon } from "./proposal-type-icon";
@@ -201,7 +202,9 @@ export function ProposalsTable({
     const tT = useTranslations("requests.table");
     const tCommon = useTranslations("common");
     const getProposalKindLabel = useProposalKindLabel();
-    const [rowSelection, setRowSelection] = useState({});
+    const [rowSelection, setRowSelection] = useState<Record<string, boolean>>(
+        {},
+    );
     const [expanded, setExpanded] = useState<ExpandedState>({});
     const { accountId } = useNear();
     const { treasuryId, isConfidential } = useTreasury();
@@ -435,6 +438,36 @@ export function ProposalsTable({
         ],
     );
 
+    const canSelectProposal = (proposal: Proposal) => {
+        const { approverAccounts } = getApproversAndThreshold(
+            policy,
+            accountId ?? "",
+            proposal.kind,
+            false,
+        );
+        const isVoted = Object.keys(proposal.votes).includes(accountId ?? "");
+        const proposalStatus = getProposalStatus(proposal, policy);
+        return (
+            approverAccounts.includes(accountId ?? "") &&
+            !isVoted &&
+            !!accountId &&
+            !!treasuryId &&
+            proposal.status === "InProgress" &&
+            proposalStatus !== "Expired"
+        );
+    };
+
+    // enableRowSelection only gates new clicks. When a refetch shows that a
+    // ticked request can no longer take our vote (voted elsewhere, closed by
+    // another member, expired), drop it so the bulk vote doesn't include an
+    // action that would revert the whole batch.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: canSelectProposal is derived from the deps listed here
+    useEffect(() => {
+        setRowSelection((prev) =>
+            pruneUnselectable(prev, proposals, canSelectProposal),
+        );
+    }, [proposals, policy, accountId, treasuryId]);
+
     const table = useReactTable({
         data: proposals,
         columns,
@@ -453,27 +486,7 @@ export function ProposalsTable({
         getExpandedRowModel: getExpandedRowModel(),
         getRowId: (row) => row.id.toString(),
         manualPagination: true,
-        enableRowSelection: (row) => {
-            const proposal = row.original;
-            const { approverAccounts } = getApproversAndThreshold(
-                policy,
-                accountId ?? "",
-                proposal.kind,
-                false,
-            );
-            const isVoted = Object.keys(proposal.votes).includes(
-                accountId ?? "",
-            );
-            const proposalStatus = getProposalStatus(proposal, policy);
-            return (
-                approverAccounts.includes(accountId ?? "") &&
-                !isVoted &&
-                !!accountId &&
-                !!treasuryId &&
-                proposal.status === "InProgress" &&
-                proposalStatus !== "Expired"
-            );
-        },
+        enableRowSelection: (row) => canSelectProposal(row.original),
     });
 
     const [isVoteModalOpen, setIsVoteModalOpen] = useState(false);
