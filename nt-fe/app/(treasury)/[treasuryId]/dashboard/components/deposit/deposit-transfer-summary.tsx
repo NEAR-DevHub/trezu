@@ -10,7 +10,6 @@ import type { SendTokenMeta } from "./deposit-transfer-resolve";
 interface DepositTransferSummaryProps {
     variant: "public" | "confidential";
     sendTokenMeta: SendTokenMeta | null;
-    tokenId?: string;
     networkId?: string;
     treasuryDisplayName: string;
     treasuryLogo?: string | null;
@@ -20,7 +19,6 @@ interface DepositTransferSummaryProps {
 export function DepositTransferSummary({
     variant,
     sendTokenMeta,
-    tokenId = "",
     networkId = "",
     treasuryDisplayName,
     treasuryLogo,
@@ -63,7 +61,8 @@ export function DepositTransferSummary({
                         {variant === "public" ? (
                             <>
                                 <p className="text-sm font-semibold leading-snug">
-                                    {sendTokenMeta?.symbol || tokenId}
+                                    {sendTokenMeta?.symbol ??
+                                        t("transfer.anyAsset")}
                                 </p>
                                 <p className="text-xs text-muted-foreground leading-snug">
                                     {t("transfer.onNetwork", {
