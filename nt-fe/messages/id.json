@@ -2985,6 +2985,10 @@
                 "title": "Permintaan ini tidak dapat dikirim",
                 "body": "Ada bagian dari permintaan yang tidak diterima, jadi tidak ada yang dikirim. Muat ulang halaman dan coba lagi."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Tanda tangan Anda kedaluwarsa",
+                "body": "Konfirmasi di dompet Anda terlalu lama, sehingga tanda tangan kedaluwarsa sebelum terkirim. Tidak ada yang terkirim. Tanda tangani lagi."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "Transaksi tidak terkirim",
                 "body": "Jaringan NEAR sedang tidak merespons. Tidak ada dana yang dipindahkan. Coba lagi dalam satu menit."

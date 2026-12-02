@@ -2985,6 +2985,10 @@
                 "title": "No se pudo enviar esta solicitud",
                 "body": "Algo en la solicitud no fue aceptado, por lo que no se envió nada. Actualiza la página e inténtalo de nuevo."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Tu firma expiró",
+                "body": "Tardaste demasiado en confirmar en tu billetera, por lo que la firma expiró antes de enviarse. No se envió nada. Vuelve a firmar."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "La transacción no se envió",
                 "body": "La red NEAR no responde en este momento. No se movieron fondos. Inténtalo de nuevo en un minuto."

@@ -2985,6 +2985,10 @@
                 "title": "Bu istek gönderilemedi",
                 "body": "İstekteki bir şey kabul edilmedi, bu yüzden hiçbir şey gönderilmedi. Sayfayı yenileyip tekrar deneyin."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "İmzanızın süresi doldu",
+                "body": "Cüzdanınızda onaylamak çok uzun sürdüğü için imzanın süresi gönderilmeden önce doldu. Hiçbir şey gönderilmedi. Lütfen yeniden imzalayın."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "İşlem gönderilmedi",
                 "body": "NEAR ağı şu anda yanıt vermiyor. Hiçbir fon taşınmadı. Bir dakika içinde tekrar deneyin."

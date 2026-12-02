@@ -2985,6 +2985,10 @@
                 "title": "This request couldn't be submitted",
                 "body": "Something in the request wasn't accepted, so nothing was sent. Refresh the page and try again."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Your signature expired",
+                "body": "You took too long to confirm in your wallet, so the signature expired before it was sent. Nothing was sent. Sign again."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "Transaction wasn't sent",
                 "body": "The NEAR network isn't responding right now. No funds were moved. Try again in a minute."

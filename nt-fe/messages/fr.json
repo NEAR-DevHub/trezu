@@ -2985,6 +2985,10 @@
                 "title": "Cette demande n'a pas pu être soumise",
                 "body": "Un élément de la demande n'a pas été accepté, rien n'a donc été envoyé. Actualisez la page et réessayez."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Votre signature a expiré",
+                "body": "La confirmation dans votre portefeuille a pris trop de temps : la signature a expiré avant l'envoi. Rien n'a été envoyé. Signez à nouveau."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "La transaction n'a pas été envoyée",
                 "body": "Le réseau NEAR ne répond pas pour le moment. Aucun fonds n'a été déplacé. Réessayez dans une minute."

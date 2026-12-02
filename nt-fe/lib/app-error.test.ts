@@ -40,6 +40,22 @@ describe("toAppError", () => {
         });
     });
 
+    test("keeps an expired signature distinct from a generic rejection", () => {
+        const error = toAppError(
+            axiosError(400, {
+                error: {
+                    code: "DELEGATE_EXPIRED",
+                    funds_state: "not_sent",
+                    retryable: true,
+                    details: {},
+                },
+            }),
+        );
+        expect(error.code).toBe("DELEGATE_EXPIRED");
+        expect(error.fundsState).toBe("not_sent");
+        expect(error.retryable).toBe(true);
+    });
+
     test("reads the backend envelope and the request id header", () => {
         const error = toAppError(
             axiosError(

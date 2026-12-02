@@ -2985,6 +2985,10 @@
                 "title": "Não foi possível enviar esta solicitação",
                 "body": "Algo na solicitação não foi aceito, então nada foi enviado. Atualize a página e tente novamente."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Sua assinatura expirou",
+                "body": "Você demorou demais para confirmar na carteira, então a assinatura expirou antes de ser enviada. Nada foi enviado. Assine novamente."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "A transação não foi enviada",
                 "body": "A rede NEAR não está respondendo no momento. Nenhum fundo foi movido. Tente novamente em um minuto."
