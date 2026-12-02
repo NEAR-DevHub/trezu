@@ -9,6 +9,9 @@ describe("isUserRejection", () => {
             new Error("Wallet closed"),
             "User rejected the request",
             { message: "Popup closed" },
+            new Error(
+                "Something went wrong signing in with your passkey. Please try again on the device where you created it.",
+            ),
         ]) {
             expect(isUserRejection(error)).toBe(true);
         }
