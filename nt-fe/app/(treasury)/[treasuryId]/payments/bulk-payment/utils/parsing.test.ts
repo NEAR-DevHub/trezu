@@ -4,7 +4,7 @@ import {
     MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT,
 } from "@/lib/bulk-payment-api";
 import type { BulkParsingLabels } from "./parsing";
-import { parseAmount, parseAndValidateCsv } from "./parsing";
+import { extractAmountCell, parseAmount, parseAndValidateCsv } from "./parsing";
 
 const labels = {
     pleaseRemoveChars: (chars: string) => `Please remove: ${chars}`,
@@ -209,5 +209,30 @@ describe("parseAndValidateCsv recipient limit", () => {
                 message: `exceeds limit ${MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT + 1}/${MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT}`,
             },
         ]);
+    });
+});
+
+describe("extractAmountCell extra columns", () => {
+    const cell = (row: string[]) => extractAmountCell(row, 1);
+
+    it("keeps rebuilding amounts the delimiter split apart", () => {
+        expect(cell(["dave.near", "2", "500.75"])).toBe("2,500.75");
+        expect(cell(["dave.near", "1", "000", "000"])).toBe("1,000,000");
+        expect(cell(["dave.near", "2", "5"])).toBe("2,5");
+        expect(cell(["dave.near", "1.000", "50"])).toBe("1.000,50");
+    });
+
+    it("ignores a memo column instead of gluing it onto the amount", () => {
+        // 1 USDC with note "001" used to become 1,001 USDC
+        expect(cell(["qaroma.near", "1", " 001"])).toBe("1");
+        // 0.01 USDC with note "12" used to become 1.12 USDC
+        expect(cell(["maledress.near", "0.01", " 12"])).toBe("0.01");
+        expect(cell(["maledress.near", "0.01", "12"])).toBe("0.01");
+        expect(cell(["dave.near", "5", "invoice-7"])).toBe("5");
+        expect(cell(["dave.near", "100 NEAR", "rent"])).toBe("100 NEAR");
+    });
+
+    it("returns the lone amount unchanged", () => {
+        expect(cell(["dave.near", "42"])).toBe("42");
     });
 });
