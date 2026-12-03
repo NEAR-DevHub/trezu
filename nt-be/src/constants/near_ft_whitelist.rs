@@ -4,7 +4,11 @@
 ///
 /// These are native NEAR FTs so NearBlocks can resolve their
 /// metadata and we can display them in the dashboard.
-pub const NEAR_FT_WHITELIST: &[&str] = &["nexus.nexusdev.near"];
+pub const NEAR_FT_WHITELIST: &[&str] = &[
+    "nexus.nexusdev.near",
+    "shit-565.meme-cooking.near",
+    "token.intear.near",
+];
 
 /// Returns true if the given contract ID is in our custom NEAR FT whitelist.
 pub fn is_whitelisted_near_ft(contract_id: &str) -> bool {
