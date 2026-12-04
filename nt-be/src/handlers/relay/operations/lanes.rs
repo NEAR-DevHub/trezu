@@ -8,7 +8,8 @@ use near_primitives::transaction::{SignedTransaction, Transaction};
 use rand::Rng;
 
 /// One sponsor access key. NEAR accepts a key's transactions in nonce order,
-/// so a lane carries one unresolved transaction at a time.
+/// so a lane carries one transaction at a time, until that transaction is
+/// final or has held the lane for `LANE_HOLD`.
 pub struct SponsorLane {
     /// `ed25519:…`, the identity stored on `relay_transactions.public_key`.
     pub public_key: String,

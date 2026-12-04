@@ -29,12 +29,13 @@ use crate::{
 use super::{
     super::{
         models::{
-            FailureCode, PreparedTransaction, RelayTransaction, StepKey, TransactionOutcome,
-            TransactionState,
+            FailureCode, OperationOutcome, PreparedTransaction, RelayTransaction, StepKey,
+            TransactionOutcome, TransactionState,
         },
         rpc::{SendOutcome, StatusOutcome, is_expired_rejection},
+        store::LANE_HOLD,
     },
-    StageContext, StageError, StageResult,
+    OPERATION_MAX_AGE, StageContext, StageError, StageResult,
 };
 
 /// Mainnet `transaction_validity_period`: a block hash older than this can no
@@ -70,6 +71,8 @@ pub enum TxProgress {
     Superseded,
     /// The user's delegate action expired while a sponsor step was in flight.
     DelegateExpired(String),
+    /// Sent, and neither landed nor proven dead for too long; a person looks.
+    Unresolved(String),
     Wait(Duration, Option<String>),
 }
 
@@ -82,6 +85,9 @@ impl TxProgress {
             Self::Superseded => Err(StageResult::again()),
             Self::DelegateExpired(reason) => {
                 Err(StageResult::failed(FailureCode::DelegateExpired, reason))
+            }
+            Self::Unresolved(reason) => {
+                Err(StageResult::done(OperationOutcome::ManualReview { reason }))
             }
             Self::Wait(after, note) => Err(StageResult::NotReady(after, note)),
         }
@@ -260,6 +266,17 @@ async fn reconcile(
     tx: &RelayTransaction,
 ) -> Result<TxProgress, StageError> {
     let store = ctx.store();
+    let age = tx
+        .broadcast_at
+        .map(|at| (Utc::now() - at).to_std().unwrap_or_default())
+        .unwrap_or_default();
+    // Read before the status lookup. Only a transaction past its hold can
+    // have a later one signed over it.
+    let lane_moved_on = age > LANE_HOLD
+        && ctx
+            .rpc
+            .key_moved_past(&ctx.state.signer_id, &tx.public_key, tx.nonce)
+            .await;
     let absent_votes = match ctx.rpc.status(&ctx.state.signer_id, &tx.tx_hash).await {
         StatusOutcome::Landed(result) => return landed(ctx, tx, result).await,
         StatusOutcome::Known(stage) => {
@@ -267,6 +284,21 @@ async fn reconcile(
         }
         StatusOutcome::Unknown { absent_votes, .. } => absent_votes,
     };
+    if lane_moved_on && absent_votes >= ctx.rpc.absence_quorum() {
+        store
+            .settle_transaction(
+                ctx.lease,
+                tx.id,
+                &TransactionOutcome::Superseded {
+                    reason: format!(
+                        "lane nonce passed {}; absent on {absent_votes} providers",
+                        tx.nonce
+                    ),
+                },
+            )
+            .await?;
+        return Ok(TxProgress::Superseded);
+    }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&tx.signed_tx);
     match ctx.rpc.send(&encoded).await {
         SendOutcome::Landed(result) => return landed(ctx, tx, result).await,
@@ -316,10 +348,13 @@ async fn reconcile(
             .await?;
         return Ok(TxProgress::Superseded);
     }
-    let age = tx
-        .broadcast_at
-        .map(|at| (Utc::now() - at).to_std().unwrap_or_default())
-        .unwrap_or_default();
+    if age > OPERATION_MAX_AGE.to_std().unwrap_or_default() {
+        return Ok(TxProgress::Unresolved(format!(
+            "transaction {} unresolved {} minutes after broadcast",
+            tx.tx_hash,
+            OPERATION_MAX_AGE.num_minutes()
+        )));
+    }
     Ok(TxProgress::Wait(reconcile_backoff(age), None))
 }
 

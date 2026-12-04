@@ -45,6 +45,7 @@ struct Script {
     tx: Reply,
     policy: Reply,
     proposal: Reply,
+    key_nonce: u64,
     calls: Vec<(String, Value)>,
 }
 
@@ -63,6 +64,7 @@ impl Node {
                 &["*:AddProposal", "*:VoteApprove"],
             ))),
             proposal: Reply::Down,
+            key_nonce: 7,
             calls: Vec::new(),
         })))
     }
@@ -104,7 +106,7 @@ impl Respond for Node {
             "tx" => script.tx.clone(),
             "block" => Reply::Result(block(HEAD)),
             "view_access_key" => Reply::Result(json!({
-                "nonce": 7,
+                "nonce": script.key_nonce,
                 "permission": "FullAccess",
                 "block_height": HEAD,
                 "block_hash": "11111111111111111111111111111111",
@@ -458,6 +460,38 @@ impl World {
             .transactions_of(id)
             .await
             .unwrap()
+    }
+
+    /// Move the operation's broadcasts back in time.
+    async fn age(&self, id: uuid::Uuid, interval: &str) {
+        sqlx::query(
+            "UPDATE relay_transactions SET broadcast_at = broadcast_at - $2::interval WHERE operation_id = $1",
+        )
+        .bind(id)
+        .bind(interval)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// An operation whose relay was broadcast and is known to no provider.
+    async fn lost_relay(&self, process: &Process, payload: Vec<u8>) -> uuid::Uuid {
+        self.node.script(|script| script.send_tx = timed_out());
+        let claim = self
+            .claimed_in(process, payload, OperationStage::Relay)
+            .await;
+        for _ in 0..2 {
+            assert!(matches!(
+                claim.stage(process).await,
+                Ok(StageResult::NotReady(..))
+            ));
+        }
+        let id = self.crash(claim).await;
+        assert_eq!(
+            self.transactions(id).await[0].state,
+            TransactionState::Pending
+        );
+        id
     }
 
     async fn credits(&self) -> i32 {
@@ -918,4 +952,98 @@ async fn a_result_is_committed_once_when_the_process_dies_after_the_relay_lands(
     );
     assert_eq!(world.node.count("send_tx"), 1);
     assert_eq!(world.transactions(id).await.len(), 1);
+}
+
+#[sqlx::test]
+async fn a_lost_broadcast_gives_its_lane_to_the_next_operation(pool: PgPool) {
+    let world = World::start(pool).await;
+    let process = world.process();
+    assert_eq!(process.state.relay_lanes.len(), 1);
+    let lost = world.lost_relay(&process, add_proposal()).await;
+
+    // While the lost transaction holds the lane, the next operation waits.
+    let mut next = world
+        .claimed_in(&process, approve(3), OperationStage::Relay)
+        .await;
+    let next_id = next.operation.id;
+    assert!(matches!(
+        next.stage(&process).await,
+        Ok(StageResult::NotReady(..))
+    ));
+    assert!(world.transactions(next_id).await.is_empty());
+
+    // Past the hold it signs on the same lane with a higher nonce and lands.
+    world.age(lost, "91 seconds").await;
+    world
+        .node
+        .script(|script| script.send_tx = Reply::Result(landed(0)));
+    assert!(matches!(
+        next.stage(&process).await,
+        Ok(StageResult::NotReady(..))
+    ));
+    let result = next.stage(&process).await.unwrap();
+    assert_eq!(next.advance(&process, result).await, OperationStage::Settle);
+    let stuck = world.transactions(lost).await.remove(0);
+    let sent = world.transactions(next_id).await.remove(0);
+    assert_eq!(sent.public_key, stuck.public_key);
+    assert_eq!(sent.nonce, stuck.nonce + 1);
+    assert_eq!(sent.state, TransactionState::Succeeded);
+    drop(next);
+
+    // The chain's nonce is now past the lost one: proven dead, signed again.
+    world.node.script(|script| {
+        script.key_nonce = sent.nonce as u64;
+        script.send_tx = timed_out();
+    });
+    let claim = world.claim(&process, lost).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            claim.stage(&process).await,
+            Ok(StageResult::NotReady(..))
+        ));
+    }
+    let transactions = world.transactions(lost).await;
+    assert_eq!(transactions.len(), 2);
+    assert_eq!(transactions[0].state, TransactionState::Superseded);
+    assert_eq!(transactions[1].state, TransactionState::Prepared);
+    assert_eq!(transactions[1].nonce, sent.nonce + 1);
+}
+
+#[sqlx::test]
+async fn a_broadcast_unresolved_for_half_an_hour_is_parked_once(pool: PgPool) {
+    let world = World::start(pool).await;
+    let process = world.process();
+    let id = world.lost_relay(&process, add_proposal()).await;
+    let lanes = process.state.relay_lanes.rotation();
+
+    world.age(id, "29 minutes").await;
+    let claim = world.claim(&process, id).await;
+    assert!(matches!(
+        claim.stage(&process).await,
+        Ok(StageResult::NotReady(..))
+    ));
+    world.crash(claim).await;
+
+    world.age(id, "2 minutes").await;
+    let taken = process
+        .store()
+        .claim_operation(id, LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    let RunOutcome::Terminal(parked) = process.finish_run(taken).await else {
+        panic!("an unresolved broadcast that old is parked");
+    };
+    assert_eq!(parked.state, OperationState::ManualReview);
+    assert_eq!(parked.stage, OperationStage::Relay);
+    assert_eq!(
+        process.store().free_lane_candidates(&lanes).await.unwrap(),
+        lanes,
+        "the lane is free for other operations"
+    );
+    let health = process.store().queue_health().await.unwrap();
+    assert_eq!(
+        health.oldest_pending_seconds, None,
+        "a parked operation's transaction no longer counts as a stalled reconciliation"
+    );
 }
