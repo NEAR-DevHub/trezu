@@ -101,7 +101,8 @@ export function Amount({
     const effectiveShowUSDValue =
         showUSDValue &&
         ((requestDisplayContext?.showUSDValue ?? true) ||
-            usdValue !== undefined);
+            usdValue !== undefined ||
+            usdTextOverride != null);
     const tokenOpts = nearFt ? { nearFt: true } : undefined;
     const { data: tokenData, isLoading } = useToken(tokenId, tokenOpts);
     const decimalAmount = useMemo(() => {

@@ -379,22 +379,27 @@ async fn fetch_transaction_block_height(
 }
 
 /// Execution already recorded in `dao_proposals` by the public-history
-/// linker (from the proposal's `on_proposal_callback` receipt).
+/// linker (from the proposal's `on_proposal_callback` receipt). The block is
+/// the deciding vote receipt's, read from the same ingested transaction.
 async fn find_recorded_execution(
     pool: &PgPool,
-    http_client: &crate::observability::HttpClient,
-    api_key: &str,
     dao_id: &AccountId,
     proposal_id: u64,
 ) -> Result<Option<ProposalTransactionResponse>, (StatusCode, String)> {
-    let recorded = sqlx::query_as::<_, (String, DateTime<Utc>)>(
+    let recorded = sqlx::query_as::<_, (String, DateTime<Utc>, i64)>(
         r#"
-        SELECT proposal_execution_transaction_hash, proposal_executed_at
-        FROM dao_proposals
-        WHERE dao_id = $1
-          AND proposal_id = $2
-          AND proposal_execution_transaction_hash IS NOT NULL
-          AND proposal_executed_at IS NOT NULL
+        SELECT dp.proposal_execution_transaction_hash,
+               dp.proposal_executed_at,
+               MIN(vote.block_height)
+        FROM dao_proposals dp
+        JOIN bronze_public_history_events vote
+          ON vote.transaction_hash = dp.proposal_execution_transaction_hash
+         AND vote.account_id = dp.dao_id
+         AND vote.method_name = 'act_proposal'
+        WHERE dp.dao_id = $1
+          AND dp.proposal_id = $2
+          AND dp.proposal_executed_at IS NOT NULL
+        GROUP BY 1, 2
         "#,
     )
     .bind(dao_id.as_str())
@@ -409,27 +414,16 @@ async fn find_recorded_execution(
         )
     })?;
 
-    let Some((transaction_hash, executed_at)) = recorded else {
-        return Ok(None);
-    };
-    let Some(timestamp) = executed_at
-        .timestamp_nanos_opt()
-        .and_then(|nanos| u64::try_from(nanos).ok())
-    else {
-        return Ok(None);
-    };
-    let Some(block_height) =
-        fetch_transaction_block_height(http_client, api_key, &transaction_hash).await?
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some(ProposalTransactionResponse {
-        nearblocks_url: format!("https://nearblocks.io/txns/{transaction_hash}"),
-        transaction_hash,
-        block_height,
-        timestamp,
-    }))
+    Ok(
+        recorded.and_then(|(transaction_hash, executed_at, block_height)| {
+            Some(ProposalTransactionResponse {
+                nearblocks_url: format!("https://nearblocks.io/txns/{transaction_hash}"),
+                transaction_hash,
+                block_height: u64::try_from(block_height).ok()?,
+                timestamp: u64::try_from(executed_at.timestamp_nanos_opt()?).ok()?,
+            })
+        }),
+    )
 }
 
 /// Find `receipt_id` in the tree and check that it votes on / calls back for
@@ -523,14 +517,8 @@ pub async fn find_proposal_execution_transaction_inner(
         .cache
         .cached(CacheTier::LongTerm, cache_key, async move {
             if action == "VoteApprove"
-                && let Some(response) = find_recorded_execution(
-                    &db_pool,
-                    &http_client,
-                    &api_key,
-                    &dao_id_clone,
-                    proposal_id,
-                )
-                .await?
+                && let Some(response) =
+                    find_recorded_execution(&db_pool, &dao_id_clone, proposal_id).await?
             {
                 tracing::info!(
                     "Found recorded execution transaction: {}",
@@ -874,6 +862,64 @@ mod tests {
             .collect();
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(receipts_in_block(&page, 214793850).count(), 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recorded_execution_is_served_from_the_database(pool: PgPool) {
+        let dao: AccountId = "dao.near".parse().unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO dao_proposals (
+                dao_id, proposal_id, proposal_executed_at, proposal_execution_transaction_hash
+            )
+            VALUES ('dao.near', 7, to_timestamp(1700000000), 'tx-7'),
+                   ('dao.near', 8, to_timestamp(1700000000), 'tx-8')
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Proposal 8's vote receipt is not ingested: left to the chain lookup.
+        for (tx_hash, method, block_height) in [
+            ("tx-7", "act_proposal", 100_i64),
+            ("tx-7", "on_proposal_callback", 102),
+            ("tx-8", "on_proposal_callback", 202),
+        ] {
+            sqlx::query(
+                r#"
+                INSERT INTO bronze_public_history_events (
+                    account_id, source, source_event_key, transaction_hash,
+                    block_height, block_timestamp, block_time, affected_account_id,
+                    method_name, raw_payload
+                )
+                VALUES (
+                    'dao.near', 'nearblocks_receipt', $1 || $2, $1,
+                    $3, 1, NOW(), 'dao.near', $2, '{}'
+                )
+                "#,
+            )
+            .bind(tx_hash)
+            .bind(method)
+            .bind(block_height)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let found = find_recorded_execution(&pool, &dao, 7)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.transaction_hash, "tx-7");
+        assert_eq!(found.block_height, 100);
+        assert_eq!(found.timestamp, 1_700_000_000_000_000_000);
+
+        assert!(
+            find_recorded_execution(&pool, &dao, 8)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn proposal_with_log(last_actions_log: Value) -> Proposal {
