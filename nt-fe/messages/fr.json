@@ -2986,8 +2986,8 @@
                 "body": "Un élément de la demande n'a pas été accepté, rien n'a donc été envoyé. Actualisez la page et réessayez."
             },
             "DELEGATE_EXPIRED": {
-                "title": "Votre signature a expiré",
-                "body": "La confirmation dans votre portefeuille a pris trop de temps : la signature a expiré avant l'envoi. Rien n'a été envoyé. Signez à nouveau."
+                "title": "L'approbation a expiré",
+                "body": "Rien n'a été envoyé. Veuillez réessayer."
             },
             "RPC_UNAVAILABLE": {
                 "title": "La transaction n'a pas été envoyée",

@@ -2986,8 +2986,8 @@
                 "body": "Ada bagian dari permintaan yang tidak diterima, jadi tidak ada yang dikirim. Muat ulang halaman dan coba lagi."
             },
             "DELEGATE_EXPIRED": {
-                "title": "Tanda tangan Anda kedaluwarsa",
-                "body": "Konfirmasi di dompet Anda terlalu lama, sehingga tanda tangan kedaluwarsa sebelum terkirim. Tidak ada yang terkirim. Tanda tangani lagi."
+                "title": "Waktu persetujuan habis",
+                "body": "Tidak ada yang terkirim. Silakan coba lagi."
             },
             "RPC_UNAVAILABLE": {
                 "title": "Transaksi tidak terkirim",

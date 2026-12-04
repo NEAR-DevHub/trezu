@@ -2986,8 +2986,8 @@
                 "body": "İstekteki bir şey kabul edilmedi, bu yüzden hiçbir şey gönderilmedi. Sayfayı yenileyip tekrar deneyin."
             },
             "DELEGATE_EXPIRED": {
-                "title": "İmzanızın süresi doldu",
-                "body": "Cüzdanınızda onaylamak çok uzun sürdüğü için imzanın süresi gönderilmeden önce doldu. Hiçbir şey gönderilmedi. Lütfen yeniden imzalayın."
+                "title": "Onay süresi doldu",
+                "body": "Hiçbir şey gönderilmedi. Lütfen tekrar deneyin."
             },
             "RPC_UNAVAILABLE": {
                 "title": "İşlem gönderilmedi",

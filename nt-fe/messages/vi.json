@@ -2986,8 +2986,8 @@
                 "body": "Có nội dung trong yêu cầu không được chấp nhận, nên chưa có gì được gửi đi. Hãy tải lại trang và thử lại."
             },
             "DELEGATE_EXPIRED": {
-                "title": "Chữ ký của bạn đã hết hạn",
-                "body": "Bạn xác nhận trong ví quá lâu nên chữ ký đã hết hạn trước khi được gửi. Chưa có gì được gửi đi. Hãy ký lại."
+                "title": "Đã hết thời gian phê duyệt",
+                "body": "Chưa có gì được gửi đi. Vui lòng thử lại."
             },
             "RPC_UNAVAILABLE": {
                 "title": "Giao dịch chưa được gửi",

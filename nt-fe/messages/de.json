@@ -2986,8 +2986,8 @@
                 "body": "Etwas an der Anfrage wurde nicht akzeptiert, daher wurde nichts gesendet. Laden Sie die Seite neu und versuchen Sie es erneut."
             },
             "DELEGATE_EXPIRED": {
-                "title": "Ihre Signatur ist abgelaufen",
-                "body": "Die Bestätigung in Ihrer Wallet hat zu lange gedauert, daher ist die Signatur abgelaufen, bevor sie gesendet wurde. Es wurde nichts gesendet. Signieren Sie erneut."
+                "title": "Bestätigung abgelaufen",
+                "body": "Es wurde nichts gesendet. Bitte versuchen Sie es erneut."
             },
             "RPC_UNAVAILABLE": {
                 "title": "Transaktion wurde nicht gesendet",
