@@ -110,6 +110,23 @@ impl RelayRpc {
         })
     }
 
+    /// Whether the key's final nonce is past `nonce`. A transaction signed
+    /// with `nonce` has by then either landed or can never land, so a status
+    /// lookup made after this read settles which. `false` when unreadable.
+    pub async fn key_moved_past(
+        &self,
+        account_id: &AccountId,
+        public_key: &str,
+        nonce: i64,
+    ) -> bool {
+        let Ok(public_key) = public_key.parse::<PublicKey>() else {
+            return false;
+        };
+        self.access_key(account_id, &public_key)
+            .await
+            .is_ok_and(|snapshot| snapshot.nonce > nonce.max(0) as u64)
+    }
+
     pub async fn block_height(&self) -> Result<u64, String> {
         tokio::time::timeout(
             STATUS_TIMEOUT,

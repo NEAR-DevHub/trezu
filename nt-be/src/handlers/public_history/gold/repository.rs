@@ -111,7 +111,6 @@ pub async fn earliest_pending_exchange_time(
         WHERE g.dao_id = $1
           AND g.history_visible
           AND g.source_kind = 'public_silver_leg'
-          AND g.transaction_type = 'exchange'
           AND g.status = 'pending'
         "#,
     )

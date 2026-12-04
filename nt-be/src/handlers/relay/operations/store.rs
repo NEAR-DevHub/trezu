@@ -13,6 +13,15 @@ use super::models::{
 /// Advisory-lock namespace for sponsor access-key lanes.
 const LANE_LOCK_NAMESPACE: i32 = 0x5245_4C59;
 
+/// How long a broadcast transaction keeps its lane to itself. One that is
+/// still not final after this no longer holds the lane: the next transaction
+/// signs on it with a higher nonce, and landing it proves the older one dead.
+pub const LANE_HOLD: Duration = Duration::from_secs(90);
+
+/// A transaction that still holds its lane; `$2` is [`LANE_HOLD`] in seconds.
+const HOLDS_LANE: &str = "(state = 'prepared' OR (state = 'pending' \
+     AND broadcast_at > NOW() - make_interval(secs => $2)))";
+
 #[derive(Debug)]
 pub enum RelayStoreError {
     /// The fenced write matched no row: the lease expired or was reclaimed, or
@@ -405,21 +414,19 @@ impl<'a> RelayStore<'a> {
         )
     }
 
-    /// The lanes among `public_keys` with no `prepared` or `pending`
-    /// transaction, in the given order. A plain read: the caller does its
+    /// The lanes among `public_keys` that no transaction holds (see
+    /// [`LANE_HOLD`]), in the given order. A plain read: the caller does its
     /// chain reads on a candidate before locking it with [`Self::claim_lane`].
     pub async fn free_lane_candidates(
         &self,
         public_keys: &[String],
     ) -> Result<Vec<String>, RelayStoreError> {
-        let busy: Vec<String> = sqlx::query_scalar(
-            r#"
-            SELECT DISTINCT public_key
-            FROM relay_transactions
-            WHERE public_key = ANY($1) AND state IN ('prepared', 'pending')
-            "#,
-        )
+        let busy: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT DISTINCT public_key FROM relay_transactions \
+             WHERE public_key = ANY($1) AND {HOLDS_LANE}"
+        ))
         .bind(public_keys)
+        .bind(LANE_HOLD.as_secs_f64())
         .fetch_all(self.pool)
         .await?;
         Ok(public_keys
@@ -445,15 +452,12 @@ impl<'a> RelayStore<'a> {
         if !locked {
             return Ok(None);
         }
-        let busy: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS (
-                SELECT 1 FROM relay_transactions
-                WHERE public_key = $1 AND state IN ('prepared', 'pending')
-            )
-            "#,
-        )
+        let busy: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM relay_transactions \
+             WHERE public_key = $1 AND {HOLDS_LANE})"
+        ))
         .bind(public_key)
+        .bind(LANE_HOLD.as_secs_f64())
         .fetch_one(&mut *tx)
         .await?;
         if busy {
@@ -715,8 +719,10 @@ impl<'a> RelayStore<'a> {
             SELECT
                 (SELECT COUNT(*) FROM relay_operations WHERE state = 'pending') AS pending_operations,
                 (SELECT COUNT(*) FROM relay_transactions WHERE state = 'pending') AS pending_transactions,
-                (SELECT EXTRACT(EPOCH FROM NOW() - MIN(broadcast_at))::BIGINT
-                   FROM relay_transactions WHERE state = 'pending') AS oldest_pending_seconds,
+                (SELECT EXTRACT(EPOCH FROM NOW() - MIN(t.broadcast_at))::BIGINT
+                   FROM relay_transactions t
+                   JOIN relay_operations o ON o.id = t.operation_id
+                  WHERE t.state = 'pending' AND o.state = 'pending') AS oldest_pending_seconds,
                 (SELECT COUNT(*) FROM relay_operations WHERE state = 'manual_review') AS manual_review_operations,
                 (SELECT EXTRACT(EPOCH FROM NOW() - since)::BIGINT FROM idle) AS oldest_idle_seconds,
                 (SELECT stage FROM idle) AS oldest_idle_stage
@@ -1149,6 +1155,26 @@ mod tests {
         assert!(store.claim_lane(&lanes[0]).await.unwrap().is_none());
 
         store.mark_broadcast(&lease, tx.id).await.unwrap();
+        assert_eq!(
+            store.free_lane_candidates(&lanes).await.unwrap(),
+            lanes[1..],
+            "a lane with a fresh broadcast is busy"
+        );
+        sqlx::query("UPDATE relay_transactions SET broadcast_at = NOW() - make_interval(secs => $2) WHERE id = $1")
+            .bind(tx.id)
+            .bind(LANE_HOLD.as_secs_f64() + 1.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.free_lane_candidates(&lanes).await.unwrap(),
+            lanes,
+            "an unresolved broadcast past its hold gives the lane up"
+        );
+        let released = store.claim_lane(&lanes[0]).await.unwrap().unwrap();
+        assert_eq!(released.nonce_floor, Some(41));
+        drop(released);
+
         store
             .settle_transaction(&lease, tx.id, &TransactionOutcome::Succeeded)
             .await

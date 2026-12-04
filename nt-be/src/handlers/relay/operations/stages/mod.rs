@@ -38,8 +38,9 @@ pub mod transaction;
 mod tests;
 
 /// An operation with nothing sent this long after creation is ended as not
-/// sent. It never applies while a transaction may still land.
-const OPERATION_MAX_AGE: chrono::Duration = chrono::Duration::minutes(30);
+/// sent; one whose transaction is still unresolved this long after its
+/// broadcast is parked for review.
+pub(super) const OPERATION_MAX_AGE: chrono::Duration = chrono::Duration::minutes(30);
 
 pub struct StageContext<'a> {
     pub state: &'a Arc<AppState>,
