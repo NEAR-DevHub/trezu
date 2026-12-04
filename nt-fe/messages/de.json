@@ -47,6 +47,7 @@
         "generateReceipt": "PDF-Beleg erstellen",
         "generatedOn": "Erstellt am {date}",
         "receiptTitle": "Beleg Nr. {proposalId} · Bezahlt am <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Beleg Nr. {proposalId} · Erhalten am <datePart>{date}</datePart>",
         "createYourTreasury": "Verwalte deine eigene Treasury",
         "createYourTreasuryDescription": "Keine Einzahlung, keine Einrichtungsgebühren. Erstelle eine Treasury in Sekunden.",
         "sender": "Absender",
@@ -2670,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Ihre Beitrittsanfrage ist ausstehend",
             "description": "Sie können diese Treasury jetzt ansehen. Sobald ein Mitglied Sie genehmigt, können Sie je nach Rolle Anfragen erstellen, abstimmen oder Mittel verwalten."
+        },
+        "onboardAgent": {
+            "title": "Agent einrichten",
+            "description": "Richte deinen Agenten für Trezu ein.",
+            "close": "Schließen",
+            "copyPrompt": "Prompt für Agenten kopieren",
+            "copying": "Prompt wird vorbereitet…",
+            "copiedTitle": "Prompt kopiert",
+            "copiedDescription": "Füge ihn in deinen Agenten ein.",
+            "hiddenTitle": "Karte ausgeblendet",
+            "hiddenDescription": "Du kannst den Prompt jederzeit über dein Kontomenü kopieren.",
+            "inviteFailed": "Die Einladung für deinen Agenten konnte nicht erstellt werden. Bitte versuche es erneut."
         },
         "infoBox": {
             "title": "Mehr aus Trezu herausholen",

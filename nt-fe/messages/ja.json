@@ -47,6 +47,7 @@
         "generateReceipt": "PDF領収書を生成",
         "generatedOn": "{date}に生成",
         "receiptTitle": "領収書番号 {proposalId} ・支払日 <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "領収書番号 {proposalId} ・受取日 <datePart>{date}</datePart>",
         "createYourTreasury": "自分のトレジャリーを運営する",
         "createYourTreasuryDescription": "保証金不要、設定手数料不要。数秒でトレジャリーを作成できます。",
         "sender": "送信者",
@@ -2670,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "参加リクエストは承認待ちです",
             "description": "このトレジャリーは今すぐ閲覧できます。メンバーが承認すると、ロールに応じてリクエストの作成、投票、資金管理ができるようになります。"
+        },
+        "onboardAgent": {
+            "title": "エージェントを追加",
+            "description": "エージェントをTrezuで使えるように設定します。",
+            "close": "閉じる",
+            "copyPrompt": "エージェント用プロンプトをコピー",
+            "copying": "プロンプトを準備中…",
+            "copiedTitle": "プロンプトをコピーしました",
+            "copiedDescription": "エージェントに貼り付けてください。",
+            "hiddenTitle": "カードを非表示にしました",
+            "hiddenDescription": "プロンプトはアカウントメニューからいつでもコピーできます。",
+            "inviteFailed": "エージェント用の招待を作成できませんでした。もう一度お試しください。"
         },
         "infoBox": {
             "title": "Trezuをもっと活用",

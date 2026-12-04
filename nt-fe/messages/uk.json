@@ -47,6 +47,7 @@
         "generateReceipt": "Згенерувати PDF-квитанцію",
         "generatedOn": "Створено {date}",
         "receiptTitle": "Квитанція № {proposalId} · Сплачено <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Квитанція № {proposalId} · Отримано <datePart>{date}</datePart>",
         "createYourTreasury": "Керуйте власною скарбницею",
         "createYourTreasuryDescription": "Без депозиту та без комісій за налаштування. Створіть скарбницю за секунди.",
         "sender": "Відправник",
@@ -2653,6 +2654,18 @@
         "pendingJoinBanner": {
             "title": "Ваш запит на приєднання очікує підтвердження",
             "description": "Ви вже можете переглядати цю скарбницю. Коли учасник вас схвалить, ви зможете створювати запити, голосувати або керувати коштами відповідно до своєї ролі."
+        },
+        "onboardAgent": {
+            "title": "Підключіть свого агента",
+            "description": "Налаштуйте свого агента для Trezu.",
+            "close": "Закрити",
+            "copyPrompt": "Скопіювати промпт для агента",
+            "copying": "Готуємо промпт…",
+            "copiedTitle": "Промпт скопійовано",
+            "copiedDescription": "Вставте його у свого агента.",
+            "hiddenTitle": "Картку приховано",
+            "hiddenDescription": "Скопіюйте промпт будь-коли з меню облікового запису.",
+            "inviteFailed": "Не вдалося створити запрошення для агента. Спробуйте ще раз."
         },
         "infoBox": {
             "title": "Більше від Trezu",

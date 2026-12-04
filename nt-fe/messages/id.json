@@ -47,6 +47,7 @@
         "generateReceipt": "Buat Resi PDF",
         "generatedOn": "Dibuat pada {date}",
         "receiptTitle": "Tanda terima No. {proposalId} · Dibayar pada <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Tanda terima No. {proposalId} · Diterima pada <datePart>{date}</datePart>",
         "createYourTreasury": "Kelola treasury Anda sendiri",
         "createYourTreasuryDescription": "Tanpa deposit, tanpa biaya penyiapan. Buat treasury dalam hitungan detik.",
         "sender": "Pengirim",
@@ -2670,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Permintaan bergabung Anda sedang menunggu",
             "description": "Anda sudah dapat melihat treasury ini. Setelah anggota menyetujui Anda, Anda dapat membuat permintaan, memberikan suara, atau mengelola dana sesuai peran Anda."
+        },
+        "onboardAgent": {
+            "title": "Daftarkan agen Anda",
+            "description": "Siapkan agen Anda di Trezu.",
+            "close": "Tutup",
+            "copyPrompt": "Salin prompt untuk agen",
+            "copying": "Menyiapkan prompt…",
+            "copiedTitle": "Prompt disalin",
+            "copiedDescription": "Tempelkan ke agen Anda.",
+            "hiddenTitle": "Kartu disembunyikan",
+            "hiddenDescription": "Salin prompt kapan saja dari menu akun Anda.",
+            "inviteFailed": "Gagal membuat undangan untuk agen Anda. Silakan coba lagi."
         },
         "infoBox": {
             "title": "Dapatkan lebih banyak dari Trezu",

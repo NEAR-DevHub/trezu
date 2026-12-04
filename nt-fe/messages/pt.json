@@ -47,6 +47,7 @@
         "generateReceipt": "Gerar recibo em PDF",
         "generatedOn": "Gerado em {date}",
         "receiptTitle": "Recibo nº {proposalId} · Pago em <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Recibo nº {proposalId} · Recebido em <datePart>{date}</datePart>",
         "createYourTreasury": "Gerencie sua própria tesouraria",
         "createYourTreasuryDescription": "Sem depósito, sem taxas de configuração. Crie uma tesouraria em segundos.",
         "sender": "Remetente",
@@ -2670,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Sua solicitação para entrar está pendente",
             "description": "Você já pode visualizar esta tesouraria. Quando um membro aprovar você, poderá criar solicitações, votar ou gerenciar fundos conforme sua função."
+        },
+        "onboardAgent": {
+            "title": "Integre seu agente",
+            "description": "Configure seu agente no Trezu.",
+            "close": "Fechar",
+            "copyPrompt": "Copiar prompt para o agente",
+            "copying": "Preparando prompt…",
+            "copiedTitle": "Prompt copiado",
+            "copiedDescription": "Cole-o no seu agente.",
+            "hiddenTitle": "Cartão ocultado",
+            "hiddenDescription": "Copie o prompt a qualquer momento no menu da sua conta.",
+            "inviteFailed": "Não foi possível criar o convite para seu agente. Tente novamente."
         },
         "infoBox": {
             "title": "Aproveite mais a Trezu",
