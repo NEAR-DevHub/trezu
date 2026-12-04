@@ -29,7 +29,7 @@ use crate::{
         INTENTS_CONTRACT_ID, NEAR_DECIMALS, NEAR_ICON, REF_FINANCE_CONTRACT_ID,
         intents_chains::ChainIcons,
         intents_tokens::{find_token_by_symbol, find_unified_asset_id},
-        near_ft_whitelist::NEAR_FT_WHITELIST,
+        near_ft_whitelist::{NEAR_FT_WHITELIST, is_whitelisted_near_ft},
     },
     handlers::intents::confidential::balances::fetch_confidential_balances,
     handlers::intents::confidential::gold::cursors::{
@@ -650,11 +650,21 @@ async fn load_public_ledger_inputs(
     };
 
     let metadata_ids = heads.metadata_ids();
-    let metadata_map = if metadata_ids.is_empty() {
+    // Catalog first (Ref / tokens.json / chaindefuser). Native NEAR FTs that
+    // are only on `NEAR_FT_WHITELIST` have no catalog row, so the live assets
+    // path already opts those ids into NearBlocks. Do the same here or
+    // `into_inputs` drops them as "no metadata".
+    let (custom_ids, catalog_ids): (Vec<_>, Vec<_>) = metadata_ids
+        .into_iter()
+        .partition(|id| is_whitelisted_near_ft(id));
+    let mut metadata_map = if catalog_ids.is_empty() {
         HashMap::new()
     } else {
-        fetch_tokens_metadata_enriched(state, &metadata_ids, false).await
+        fetch_tokens_metadata_enriched(state, &catalog_ids, false).await
     };
+    if !custom_ids.is_empty() {
+        metadata_map.extend(fetch_tokens_metadata_enriched(state, &custom_ids, true).await);
+    }
     let (staking_balance, chain_near) = tokio::try_join!(
         fetch_staking_balances_for_pools(&state.network, account, &heads.staking_pool_ids),
         fetch_chain_near_balance(state, account)
@@ -1077,7 +1087,7 @@ pub async fn compute_user_assets(
     // Ref whitelist tokens + intents + lockup + NEAR (no NearBlocks)
     let mut ref_token_ids: Vec<String> = ref_tokens_with_balances
         .iter()
-        .filter(|(id, _)| !NEAR_FT_WHITELIST.contains(&id.as_str()))
+        .filter(|(id, _)| !is_whitelisted_near_ft(id))
         .map(|(id, _)| id.clone())
         .collect();
     ref_token_ids.extend(
@@ -1095,7 +1105,7 @@ pub async fn compute_user_assets(
     // Custom whitelist tokens (with NearBlocks fallback)
     let custom_token_ids: Vec<String> = ref_tokens_with_balances
         .iter()
-        .filter(|(id, _)| NEAR_FT_WHITELIST.contains(&id.as_str()))
+        .filter(|(id, _)| is_whitelisted_near_ft(id))
         .map(|(id, _)| id.clone())
         .collect();
 
