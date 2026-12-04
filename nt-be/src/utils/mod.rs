@@ -3,6 +3,7 @@ pub mod api_error;
 pub mod base64json;
 pub mod cache;
 pub mod contract_read_error;
+pub mod csv;
 pub mod datetime;
 pub mod env;
 pub mod jsonrpc;
