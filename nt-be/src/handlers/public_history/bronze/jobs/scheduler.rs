@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use super::postgres::{
     PUBLIC_HISTORY_BACKFILL_NAMESPACE, PUBLIC_HISTORY_LATEST_NAMESPACE,
@@ -33,6 +34,10 @@ const SCHEDULER_MAX_BATCHES: usize = 5;
 /// Backfill pages in flight at once across all accounts and sources.
 const BACKFILL_MAX_ACTIVE_JOBS: usize = 10;
 const CONSUMER_NAME: &str = "public_history_scheduler";
+/// Goldsky flushes one block's rows in separate transactions and out of id
+/// order, so a row can land behind the cursor. Rows this far back are
+/// re-checked every tick.
+const LATE_ROW_WINDOW_BLOCKS: i64 = 200;
 const LATEST_JOB_KEY_PREFIX: &str = "latest:";
 const PUBLIC_HISTORY_RENOTIFY_BATCH: i64 = 256;
 const PUBLIC_HISTORY_RENOTIFY_ALERT_AGE_SECONDS: f64 = 10.0;
@@ -66,6 +71,34 @@ struct IndexedDaoOutcome {
     trigger_block_height: i64,
     trigger_block_timestamp: i64,
 }
+
+#[derive(Debug, Default)]
+struct SeenOutcomes {
+    block_by_id: HashMap<String, i64>,
+}
+
+impl SeenOutcomes {
+    fn unseen(&self, outcomes: Vec<(String, i64)>) -> Vec<String> {
+        outcomes
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !self.block_by_id.contains_key(id))
+            .collect()
+    }
+
+    fn record(&mut self, outcomes: &[IndexedDaoOutcome]) {
+        for outcome in outcomes {
+            self.block_by_id
+                .insert(outcome.id.clone(), outcome.trigger_block_height);
+        }
+    }
+
+    fn prune(&mut self, window_start: i64) {
+        self.block_by_id.retain(|_, block| *block > window_start);
+    }
+}
+
+static SEEN_OUTCOMES: LazyLock<Mutex<SeenOutcomes>> = LazyLock::new(Mutex::default);
 
 #[derive(Debug, Deserialize)]
 struct EventJson {
@@ -420,6 +453,56 @@ async fn fetch_next_outcomes(
     .await
 }
 
+async fn fetch_late_outcomes(
+    goldsky_pool: &PgPool,
+    last_processed_block: i64,
+    last_processed_id: &str,
+    seen: &Mutex<SeenOutcomes>,
+) -> Result<Vec<IndexedDaoOutcome>, sqlx::Error> {
+    let behind_cursor: Vec<(String, i64)> = sqlx::query_as(
+        r#"
+        SELECT id, trigger_block_height
+        FROM indexed_dao_outcomes
+        WHERE trigger_block_height > $1
+          AND (trigger_block_height, id) <= ($2, $3)
+        "#,
+    )
+    .bind(last_processed_block - LATE_ROW_WINDOW_BLOCKS)
+    .bind(last_processed_block)
+    .bind(last_processed_id)
+    .fetch_all(goldsky_pool)
+    .await?;
+
+    let late_ids = seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .unseen(behind_cursor);
+    if late_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    sqlx::query_as(
+        r#"
+        SELECT
+            id,
+            executor_id,
+            logs,
+            status,
+            transaction_hash,
+            signer_id,
+            receiver_id,
+            trigger_block_height,
+            trigger_block_timestamp
+        FROM indexed_dao_outcomes
+        WHERE id = ANY($1)
+        ORDER BY trigger_block_height ASC, id ASC
+        "#,
+    )
+    .bind(&late_ids)
+    .fetch_all(goldsky_pool)
+    .await
+}
+
 fn log_detection_latency(outcome: &IndexedDaoOutcome, now: DateTime<Utc>) {
     let Some(block_time) = DateTime::from_timestamp_millis(outcome.trigger_block_timestamp) else {
         tracing::warn!(
@@ -437,6 +520,65 @@ fn log_detection_latency(outcome: &IndexedDaoOutcome, now: DateTime<Utc>) {
     );
 }
 
+async fn process_outcomes(
+    state: &AppState,
+    monitored: &HashSet<String>,
+    confidential: &HashSet<String>,
+    outcomes: &[IndexedDaoOutcome],
+    stats: &mut PublicHistoryDetectorStats,
+) -> Result<(), sqlx::Error> {
+    let mut all_candidates = Vec::new();
+    let mut confidential_touched: HashSet<String> = HashSet::new();
+    for outcome in outcomes {
+        all_candidates.extend(classify_outcome(outcome, monitored));
+        for candidate in classify_outcome(outcome, confidential) {
+            confidential_touched.insert(candidate.account_id);
+        }
+        if let Some(dao_id) =
+            process_confidential_proposal_signals(state, confidential, outcome).await
+        {
+            confidential_touched.insert(dao_id);
+        }
+    }
+
+    // Pull the 1Click history poll forward for confidential DAOs this
+    // batch touched; idempotent, so the legacy goldsky-enrichment
+    // trigger coexisting is harmless.
+    for account_id in confidential_touched {
+        match mark_confidential_history_activity_due(&state.db_pool, &account_id).await {
+            Ok(()) => stats.confidential_marked += 1,
+            Err(error) => tracing::warn!(
+                account_id,
+                %error,
+                "cannot mark confidential history due from public detector"
+            ),
+        }
+    }
+
+    // Durable demand upsert instead of a direct job push: a trigger
+    // arriving while a token job is pending or running bumps the demand
+    // generation instead of being silently discarded; the dispatcher
+    // keeps exactly one token per ready demand.
+    for candidate in coalesce_candidates(all_candidates) {
+        upsert_latest_demand(
+            &state.db_pool,
+            &candidate.account_id,
+            candidate.source,
+            candidate.trigger_block_height,
+            candidate.trigger_transaction_hash.as_deref(),
+        )
+        .await?;
+        stats.latest_enqueued += 1;
+    }
+
+    stats.outcomes_seen += outcomes.len();
+    SEEN_OUTCOMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record(outcomes);
+    Ok(())
+}
+
 #[tracing::instrument(level = "info", skip_all, fields(last_processed_block = tracing::field::Empty))]
 async fn tick_goldsky_scheduler(
     state: &AppState,
@@ -447,6 +589,21 @@ async fn tick_goldsky_scheduler(
     let monitored = load_monitored_accounts(&state.db_pool).await?;
     let confidential = load_confidential_accounts(&state.db_pool).await?;
     let mut stats = PublicHistoryDetectorStats::default();
+
+    let late = fetch_late_outcomes(
+        goldsky_pool,
+        cursor.last_processed_block,
+        &cursor.last_processed_id,
+        &SEEN_OUTCOMES,
+    )
+    .await?;
+    if !late.is_empty() {
+        tracing::info!(
+            late_outcomes = late.len(),
+            "public history Goldsky outcomes landed behind the cursor"
+        );
+        process_outcomes(state, &monitored, &confidential, &late, &mut stats).await?;
+    }
 
     for _ in 0..SCHEDULER_MAX_BATCHES {
         let outcomes = fetch_next_outcomes(
@@ -460,49 +617,7 @@ async fn tick_goldsky_scheduler(
         }
 
         let batch_size = outcomes.len();
-        let mut all_candidates = Vec::new();
-        let mut confidential_touched: HashSet<String> = HashSet::new();
-        for outcome in &outcomes {
-            all_candidates.extend(classify_outcome(outcome, &monitored));
-            for candidate in classify_outcome(outcome, &confidential) {
-                confidential_touched.insert(candidate.account_id);
-            }
-            if let Some(dao_id) =
-                process_confidential_proposal_signals(state, &confidential, outcome).await
-            {
-                confidential_touched.insert(dao_id);
-            }
-        }
-
-        // Pull the 1Click history poll forward for confidential DAOs this
-        // batch touched; idempotent, so the legacy goldsky-enrichment
-        // trigger coexisting is harmless.
-        for account_id in confidential_touched {
-            match mark_confidential_history_activity_due(&state.db_pool, &account_id).await {
-                Ok(()) => stats.confidential_marked += 1,
-                Err(error) => tracing::warn!(
-                    account_id,
-                    %error,
-                    "cannot mark confidential history due from public detector"
-                ),
-            }
-        }
-
-        // Durable demand upsert instead of a direct job push: a trigger
-        // arriving while a token job is pending or running bumps the demand
-        // generation instead of being silently discarded; the dispatcher
-        // keeps exactly one token per ready demand.
-        for candidate in coalesce_candidates(all_candidates) {
-            upsert_latest_demand(
-                &state.db_pool,
-                &candidate.account_id,
-                candidate.source,
-                candidate.trigger_block_height,
-                candidate.trigger_transaction_hash.as_deref(),
-            )
-            .await?;
-            stats.latest_enqueued += 1;
-        }
+        process_outcomes(state, &monitored, &confidential, &outcomes, &mut stats).await?;
 
         let latest = outcomes.last().expect("non-empty batch");
         save_goldsky_cursor(
@@ -516,7 +631,6 @@ async fn tick_goldsky_scheduler(
         cursor.last_processed_block = latest.trigger_block_height;
         tracing::Span::current().record("last_processed_block", cursor.last_processed_block);
 
-        stats.outcomes_seen += batch_size;
         stats.batches_processed += 1;
         log_detection_latency(latest, Utc::now());
 
@@ -524,6 +638,11 @@ async fn tick_goldsky_scheduler(
             break;
         }
     }
+
+    SEEN_OUTCOMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .prune(cursor.last_processed_block - LATE_ROW_WINDOW_BLOCKS);
 
     Ok(stats)
 }
@@ -923,6 +1042,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["b", "c"]
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn row_landing_behind_the_cursor_is_read_once(pool: PgPool) {
+        sqlx::query(
+            r#"
+            INSERT INTO indexed_dao_outcomes (
+                id,
+                executor_id,
+                trigger_block_height,
+                trigger_block_timestamp
+            )
+            VALUES
+                ('old', 'token.near', 1000 - 200, 1700000000000),
+                ('E', 'dao.sputnik-dao.near', 1000, 1700000001000),
+                ('6', 'intents.near', 1000, 1700000001000),
+                ('G', 'dao.sputnik-dao.near', 1000, 1700000001000)
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let seen = Mutex::new(SeenOutcomes::default());
+        seen.lock().unwrap().record(&[IndexedDaoOutcome {
+            id: "E".to_string(),
+            trigger_block_height: 1000,
+            ..outcome()
+        }]);
+
+        let ids = |outcomes: Vec<IndexedDaoOutcome>| {
+            outcomes
+                .into_iter()
+                .map(|outcome| outcome.id)
+                .collect::<Vec<_>>()
+        };
+        let forward = fetch_next_outcomes(&pool, 1000, "E").await.unwrap();
+        assert_eq!(ids(forward), vec!["G"]);
+
+        let late = fetch_late_outcomes(&pool, 1000, "E", &seen).await.unwrap();
+        seen.lock().unwrap().record(&late);
+        assert_eq!(ids(late), vec!["6"]);
+
+        let again = fetch_late_outcomes(&pool, 1000, "E", &seen).await.unwrap();
+        assert!(again.is_empty());
+
+        seen.lock().unwrap().prune(1000);
+        assert!(seen.lock().unwrap().block_by_id.is_empty());
     }
 
     #[test]
