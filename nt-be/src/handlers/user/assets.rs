@@ -1366,6 +1366,11 @@ pub async fn compute_user_assets(
         .collect())
 }
 
+/// Memory grows with how many asset computations overlap and is not handed
+/// back afterwards, so a user opening a long treasury list must not run them
+/// all at once.
+static USER_ASSETS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
 #[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = auth.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_user_assets(
     State(state): State<Arc<AppState>>,
@@ -1389,6 +1394,10 @@ pub async fn get_user_assets(
             } else {
                 AssetsScope::Public
             };
+            let _slot = USER_ASSETS_SLOTS
+                .acquire()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             compute_user_assets(&state_clone, &account_clone, scope).await
         })
         .await?;
