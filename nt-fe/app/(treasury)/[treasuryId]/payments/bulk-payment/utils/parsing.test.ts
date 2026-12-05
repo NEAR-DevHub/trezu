@@ -150,8 +150,8 @@ describe("parseAndValidateCsv destination network", () => {
 });
 
 describe("parseAndValidateCsv recipient limit", () => {
-    // Confidential caps come from the backend; 200 is the contract max.
-    const MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT = 200;
+    // Confidential caps come from the backend; 500 is the contract max.
+    const MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT = 500;
     const token = { symbol: "USDC", network: "near", residency: "intents" };
     const csvWithRecipients = (n: number) =>
         [

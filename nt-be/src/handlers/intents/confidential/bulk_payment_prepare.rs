@@ -39,7 +39,7 @@ use crate::{AppState, auth::AuthUser};
 /// Upper bound on recipients per confidential bulk payment: the contract's
 /// `MAX_HASHES_PER_ACTIVATION`. The cap for a given DAO is
 /// [`bulk_subaccount_max_recipients`], which can be lower.
-const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 200;
+const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 500;
 
 /// Cap for subaccounts on legacy contract code (no
 /// `max_hashes_per_activation` view). That code attaches 8 TGas to each
@@ -741,7 +741,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "over the cap: {body}");
         assert_eq!(
-            body, "Maximum number of recipients per bulk payment is 200",
+            body, "Maximum number of recipients per bulk payment is 500",
             "error names the confidential cap"
         );
         let persisted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM confidential_bulk_payments")

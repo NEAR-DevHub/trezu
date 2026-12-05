@@ -39,16 +39,20 @@ impl Contract {
 
     pub fn get_activation(&self, proposal_id: U64) -> Option<Activation> {
         let pid: u64 = proposal_id.into();
-        self.activations.get(&pid).cloned()
+        self.activations
+            .get(&pid)
+            .map(|h| self.activation_view(pid, h))
     }
 
+    /// Activations with `proposal_id >= from`, at most `limit`, each with its
+    /// full hash list. Keep `limit` small: a full activation is ~500 records.
     pub fn list_activations(&self, from: U64, limit: u32) -> Vec<(U64, Activation)> {
         let from: u64 = from.into();
         self.activations
             .iter()
             .filter(|(k, _)| **k >= from)
             .take(limit as usize)
-            .map(|(k, v)| (U64::from(*k), v.clone()))
+            .map(|(k, h)| (U64::from(*k), self.activation_view(*k, h)))
             .collect()
     }
 }
