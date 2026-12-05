@@ -36,13 +36,9 @@ use crate::handlers::treasury::confidential_setup::derive_bulk_subaccount_id;
 use crate::utils::url::api_url_or_500;
 use crate::{AppState, auth::AuthUser};
 
-/// Must not exceed `MAX_HASHES_PER_ACTIVATION` in
-/// `contracts/confidential-bulk-payment`: the per-DAO subaccount refuses to
-/// load a proposal with more recipient hashes, and deployed subaccounts are
-/// pinned to their code hash, so this can't be raised without a contract
-/// upgrade path. Keep in sync with the FE
-/// `MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT`.
-const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 200;
+/// Max recipients per confidential bulk payment: the contract's
+/// `MAX_HASHES_PER_ACTIVATION`.
+const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 500;
 
 /// Max concurrent 1Click quote+generate-intent calls per prepare request.
 /// Matches the old 25-recipient cap, the most this endpoint ever fired in
@@ -698,7 +694,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "over the cap: {body}");
         assert_eq!(
-            body, "Maximum number of recipients per bulk payment is 200",
+            body, "Maximum number of recipients per bulk payment is 500",
             "error names the confidential cap"
         );
         let persisted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM confidential_bulk_payments")

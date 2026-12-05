@@ -202,7 +202,6 @@ pub async fn get_proposals(
             &policy,
             &state.cache,
             &state.network,
-            &state.bulk_payment_contract_id,
             dao_id.as_ref(),
         )
         .await

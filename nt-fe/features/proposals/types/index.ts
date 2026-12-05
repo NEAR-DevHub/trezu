@@ -235,6 +235,11 @@ export interface BatchPaymentRequestData {
     tokenId: string;
     totalAmount: string;
     batchId: string;
+    /**
+     * Bulk-payment contract the proposal called; the list is read from it.
+     * Absent for confidential bulk (no on-chain list).
+     */
+    contractId?: string;
     notes?: string;
     /**
      * Receive network from proposal description `destinationNetwork`, when

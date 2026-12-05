@@ -635,6 +635,8 @@ export default function RequestReceiptPage({
             isConfidentialBulkProposal
                 ? null
                 : batchReceiptData?.batchId || null,
+            undefined,
+            batchReceiptData?.contractId,
         );
     const effectiveBatchTokenId = isConfidentialBulkProposal
         ? confidentialBulkReceiptData.tokenId || "near"

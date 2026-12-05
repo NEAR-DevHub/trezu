@@ -45,6 +45,8 @@ interface PaymentDisplayProps {
     /** Network name override for the amount tooltip / badge label. */
     amountNetwork?: string;
     batchId: string;
+    /** Bulk-payment contract holding the list (the one the proposal called). */
+    contractId?: string;
     proposalId: number;
     showReceiptButton: boolean;
     chainName: string;
@@ -68,6 +70,7 @@ function PaymentDisplay({
     amountTokenId,
     amountNetwork,
     batchId,
+    contractId,
     proposalId,
     showReceiptButton,
     chainName,
@@ -86,6 +89,7 @@ function PaymentDisplay({
     const { data: txData } = useBulkPaymentTransactionHash(
         isPaid ? batchId : null,
         isPaid ? payment.recipient : null,
+        contractId,
     );
     const transactionHash = txData?.transactionHash;
 
@@ -216,6 +220,8 @@ interface BatchPaymentExpandedViewProps {
      * lookup. Confidential bulk passes `null` (no on-chain hash to link).
      */
     batchId?: string | null;
+    /** Bulk-payment contract holding the list (public flow only). */
+    contractId?: string;
     /**
      * Pre-computed total network fee in human-readable token units.
      * Confidential bulk passes the sum of
@@ -251,6 +257,7 @@ export function BatchPaymentExpandedView({
     notes,
     payments,
     batchId,
+    contractId,
     totalNetworkFeeOverride,
     proposalId,
     showReceiptButton = false,
@@ -388,6 +395,7 @@ export function BatchPaymentExpandedView({
                             expanded={expanded.includes(index)}
                             onExpandedClick={() => onExpandedChanged(index)}
                             batchId={batchId ?? ""}
+                            contractId={contractId}
                             proposalId={proposalId ?? 0}
                             showReceiptButton={showReceiptButton}
                             chainName={recipientChainName}
@@ -434,7 +442,7 @@ export function BatchPaymentRequestExpanded({
         data: batchData,
         isLoading,
         isError,
-    } = useBatchPayment(data.batchId);
+    } = useBatchPayment(data.batchId, undefined, data.contractId);
 
     const hasPendingPayments = batchData?.payments?.some(
         (payment) => paymentStatusToText(payment.status) === "Pending",
@@ -444,6 +452,7 @@ export function BatchPaymentRequestExpanded({
     const { data: liveBatchData } = useBatchPayment(
         data.batchId,
         shouldAutoRefetch ? 5000 : false,
+        data.contractId,
     );
     const activeBatchData = shouldAutoRefetch ? liveBatchData : batchData;
 
@@ -490,6 +499,7 @@ export function BatchPaymentRequestExpanded({
             notes={data.notes}
             payments={activeBatchData.payments}
             batchId={data.batchId}
+            contractId={data.contractId}
             proposalId={proposal.id}
             showReceiptButton={showReceiptButton}
             destinationAssetId={data.destinationAssetId}

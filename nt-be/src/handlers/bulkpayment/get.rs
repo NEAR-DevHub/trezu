@@ -16,6 +16,9 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub struct BatchPaymentQuery {
     pub batch_id: String,
+    /// Bulk-payment contract holding the list: the one the proposal called.
+    /// Defaults to the configured contract (lists created by this app).
+    pub contract_id: Option<near_api::AccountId>,
 }
 
 #[tracing::instrument(level = "info", skip_all, fields(batch_id = %params.batch_id))]
@@ -24,14 +27,19 @@ pub async fn get_batch_payment(
     Query(params): Query<BatchPaymentQuery>,
 ) -> Result<Json<BatchPaymentResponse>, (StatusCode, String)> {
     let batch_id = params.batch_id.clone();
-    let cache_key = CacheKey::new("batch-payment").with(&batch_id).build();
+    let contract_id = params
+        .contract_id
+        .unwrap_or_else(|| state.bulk_payment_contract_id.clone());
+    let cache_key = CacheKey::new("batch-payment")
+        .with(&contract_id)
+        .with(&batch_id)
+        .build();
 
     let result = state
         .cache
         .clone()
         .cached_contract_call(CacheTier::ShortTerm, cache_key, async move {
-            fetch_batch_payment_list(&state.network, &batch_id, &state.bulk_payment_contract_id)
-                .await
+            fetch_batch_payment_list(&state.network, &batch_id, &contract_id).await
         })
         .await?;
 
