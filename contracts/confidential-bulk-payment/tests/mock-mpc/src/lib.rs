@@ -32,13 +32,21 @@ pub enum SignatureResponse {
 
 #[near(contract_state)]
 #[derive(PanicOnDefault)]
-pub struct MockMpc {}
+pub struct MockMpc {
+    /// When set, `sign` panics, like an MPC timeout. Lets tests drive every
+    /// entry to `SignFailed`.
+    fail_signs: bool,
+}
 
 #[near]
 impl MockMpc {
     #[init]
     pub fn new() -> Self {
-        Self {}
+        Self { fail_signs: false }
+    }
+
+    pub fn set_fail_signs(&mut self, fail: bool) {
+        self.fail_signs = fail;
     }
 
     pub fn derived_public_key(
@@ -62,6 +70,7 @@ impl MockMpc {
             env::prepaid_gas() >= near_sdk::Gas::from_tgas(15),
             "Provided gas is lower than required"
         );
+        require!(!self.fail_signs, "mock v1.signer.sign: failing on purpose");
         let payload = match request.payload_v2 {
             PayloadV2::Eddsa(s) => s,
         };

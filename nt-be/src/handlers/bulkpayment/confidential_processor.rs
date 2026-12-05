@@ -7,7 +7,7 @@
 //! 0. `pending` → once the header intent is `submitted` to 1Click, link the
 //!    on-chain `proposal_id` and move to `activating`.
 //! 1. `activating` → call sub `activate(proposal_id)` with the deposit the
-//!    sub's `activate_required_deposit` view asks for (~1 NEAR at 500
+//!    sub's `activate_required_deposit` view asks for (~0.75 NEAR at 500
 //!    hashes; refunded down to the actual storage cost).
 //!    Move to `signing`.
 //! 2. `signing` → view sub `get_activation`. If the activation is `Ready`
@@ -36,7 +36,8 @@ use crate::AppState;
 /// can't be read. Covers legacy subaccounts (≤25 hashes).
 const FALLBACK_ACTIVATE_DEPOSIT: NearToken = NearToken::from_millinear(500); // 0.5 NEAR
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
-/// `retry_failed` reads one status record per hash (up to 500).
+/// `retry_failed` rewrites the whole activation record (up to ~75 KB for
+/// 500 hashes); the contract tests reset all 500 well within this.
 const RETRY_FAILED_GAS: NearGas = NearGas::from_tgas(300);
 /// Max concurrent 1Click submit-intent calls when posting a bulk payment's
 /// signed recipient intents. A failed submit marks the recipient `failed`

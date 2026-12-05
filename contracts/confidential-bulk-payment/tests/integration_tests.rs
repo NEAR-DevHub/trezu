@@ -303,8 +303,69 @@ async fn activate_with_gas(
     Ok(res)
 }
 
+/// Gas burnt by each receipt executed on `who`, in execution order.
+fn burnt_on(res: &ExecutionSuccess, who: &AccountId) -> Vec<u64> {
+    res.receipt_outcomes()
+        .iter()
+        .filter(|o| &o.executor_id == who)
+        .map(|o| o.gas_burnt.as_gas())
+        .collect()
+}
+
 async fn ping(ctx: &Ctx, proposal_id: u64) -> testresult::TestResult<u32> {
     ping_with(ctx, proposal_id, None, near_sdk::Gas::from_tgas(300)).await
+}
+
+/// `ping` with 300 TGas; returns (dispatched, max gas burnt by any
+/// `on_sign` it triggered). The first contract receipt is `ping` itself.
+async fn ping_measured(ctx: &Ctx, proposal_id: u64) -> testresult::TestResult<(u32, u64)> {
+    let res = near_api::Contract(ctx.contract_id.clone())
+        .call_function("ping", json!({ "proposal_id": proposal_id.to_string() }))
+        .transaction()
+        .gas(near_sdk::Gas::from_tgas(300))
+        .with_signer(ctx.caller(), ctx.signer())
+        .send_to(&ctx.network)
+        .await?
+        .into_result()?;
+    let ours = burnt_on(&res, &ctx.contract_id);
+    let max_on_sign = ours.iter().skip(1).copied().max().unwrap_or(0);
+    Ok((res.json()?, max_on_sign))
+}
+
+async fn set_mock_fail_signs(ctx: &Ctx, fail: bool) -> testresult::TestResult {
+    near_api::Contract("v1.signer".parse().unwrap())
+        .call_function("set_fail_signs", json!({ "fail": fail }))
+        .transaction()
+        .with_signer(ctx.caller(), ctx.signer())
+        .send_to(&ctx.network)
+        .await?
+        .into_result()?;
+    Ok(())
+}
+
+/// Ping until the activation is `Done`; returns the max gas any `on_sign`
+/// burnt along the way.
+async fn drive_to_done(ctx: &Ctx, proposal_id: u64, n: u64) -> testresult::TestResult<u64> {
+    // ~5 dispatches per 300 TGas ping (45 TGas reserved per sign + tail);
+    // allow ~2x slack for gas-budget jitter.
+    let max_iterations = n / 2 + 10;
+    let mut iterations = 0;
+    let mut max_on_sign = 0;
+    loop {
+        let activation = read_activation(ctx, proposal_id).await;
+        let status = &activation["status"];
+        if status == "Done" {
+            return Ok(max_on_sign);
+        }
+        assert!(
+            iterations < max_iterations,
+            "activation did not reach Done after {max_iterations} pings; last status: {status}"
+        );
+        let (dispatched, on_sign) = ping_measured(ctx, proposal_id).await?;
+        max_on_sign = max_on_sign.max(on_sign);
+        println!("  iter {iterations}: status={status} dispatched {dispatched}");
+        iterations += 1;
+    }
 }
 
 async fn ping_with(
@@ -695,13 +756,6 @@ async fn test_full_activation_loads_at_min_gas() -> testresult::TestResult {
 
     let res = activate_with_gas(&ctx, proposal_id, MIN_ACTIVATE_GAS).await?;
     // Receipts: activate, sputnik get_proposal, on_get_proposal (+ refunds).
-    let burnt_on = |res: &ExecutionSuccess, who: &AccountId| -> Vec<u64> {
-        res.receipt_outcomes()
-            .iter()
-            .filter(|o| &o.executor_id == who)
-            .map(|o| o.gas_burnt.as_gas())
-            .collect()
-    };
     let fetch = burnt_on(&res, &ctx.dao_id);
     let ours = burnt_on(&res, &ctx.contract_id);
     println!("  full-size activate: sputnik {fetch:?}, contract {ours:?}");
@@ -731,17 +785,10 @@ async fn test_full_activation_loads_at_min_gas() -> testresult::TestResult {
         .await?
         .into_result()?;
     assert_eq!(res.json::<u32>()?, 3);
-    // `on_sign` cost must not depend on the activation size: with 500
-    // hashes loaded it stays well under its static budget. The first
-    // contract receipt is `ping` itself; the rest are `on_sign`s.
+    // The first contract receipt is `ping` itself; the rest are `on_sign`s.
     let ours = burnt_on(&res, &ctx.contract_id);
-    println!("  ping + on_sign at {n} hashes: {ours:?}");
+    println!("  ping + on_sign at {n} hashes, 3 signed: {ours:?}");
     assert_eq!(ours.len(), 4);
-    assert!(
-        ours[1..]
-            .iter()
-            .all(|g| *g < SIGN_CALLBACK_GAS.as_gas() / 2)
-    );
     Ok(())
 }
 
@@ -771,6 +818,65 @@ async fn test_initial_ping_is_capped() -> testresult::TestResult {
     Ok(())
 }
 
+/// Every sign of a full activation fails; `retry_failed` must reset all
+/// 500 entries in one call, and a later round must sign them all.
+#[tokio::test]
+async fn test_retry_failed_resets_all_500() -> testresult::TestResult {
+    let ctx = setup().await?;
+    bootstrap(&ctx).await?;
+    let n = MAX_HASHES_PER_ACTIVATION as u64;
+    let proposal_id = add_and_approve_proposal(&ctx, &hash_csv(n)).await?;
+
+    set_mock_fail_signs(&ctx, true).await?;
+    activate(&ctx, proposal_id).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    drive_to_done(&ctx, proposal_id, n).await?;
+    let activation = read_activation(&ctx, proposal_id).await;
+    let failed = activation["hashes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["status"].get("SignFailed").is_some())
+        .count();
+    assert_eq!(failed, n as usize, "expected every sign to fail");
+
+    // Default near-api gas (100 TGas): well under the backend's 300 TGas.
+    let res = near_api::Contract(ctx.contract_id.clone())
+        .call_function(
+            "retry_failed",
+            json!({ "proposal_id": proposal_id.to_string() }),
+        )
+        .transaction()
+        .with_signer(ctx.caller(), ctx.signer())
+        .send_to(&ctx.network)
+        .await?
+        .into_result()?;
+    let burnt = burnt_on(&res, &ctx.contract_id);
+    println!("  retry_failed resetting {n}: {burnt:?} gas");
+    assert_eq!(res.json::<u32>()?, n as u32);
+    assert!(
+        burnt
+            .iter()
+            .all(|g| *g < near_sdk::Gas::from_tgas(30).as_gas())
+    );
+
+    let activation = read_activation(&ctx, proposal_id).await;
+    assert_eq!(activation["status"], json!({ "Ready": { "cursor": 0 } }));
+    assert_eq!(activation["unresolved"], json!(n));
+
+    set_mock_fail_signs(&ctx, false).await?;
+    drive_to_done(&ctx, proposal_id, n).await?;
+    let activation = read_activation(&ctx, proposal_id).await;
+    assert!(
+        activation["hashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["status"].get("Signed").is_some())
+    );
+    Ok(())
+}
+
 /// Load `n` distinct valid hashes — more than a single activate's forwarded
 /// auto-ping budget — then drive ping() until the activation is Done and
 /// assert every hash is Signed.
@@ -783,29 +889,19 @@ async fn assert_multi_ping_signs_all(n: u64) -> testresult::TestResult {
     activate(&ctx, proposal_id).await?;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-    // ~8 dispatches per 300 TGas ping (30 TGas reserved per sign + tail);
-    // allow ~2x slack for gas-budget jitter.
-    let max_iterations = n / 4 + 10;
-    let mut iterations = 0;
-    loop {
-        let activation = read_activation(&ctx, proposal_id).await;
-        let status = &activation["status"];
-        println!(
-            "  iter {iterations}: status={status} cursor={:?}",
-            status.get("Ready").and_then(|r| r.get("cursor"))
-        );
-        if status == "Done" {
-            break;
-        }
-        assert!(
-            iterations < max_iterations,
-            "activation did not reach Done after {max_iterations} pings; last status: {status}"
-        );
-
-        let dispatched = ping(&ctx, proposal_id).await?;
-        println!("  iter {iterations}: ping dispatched {dispatched}");
-        iterations += 1;
-    }
+    let max_on_sign = drive_to_done(&ctx, proposal_id, n).await?;
+    println!(
+        "  max on_sign at {n} hashes: {:.2} TGas (budget {} TGas)",
+        max_on_sign as f64 / 1e12,
+        SIGN_CALLBACK_GAS.as_tgas()
+    );
+    // `on_sign` rewrites the whole activation, so its cost grows with the
+    // list; the last callbacks of a full activation are the worst case.
+    // Keep a 25% margin under the static budget.
+    assert!(
+        max_on_sign < SIGN_CALLBACK_GAS.as_gas() / 4 * 3,
+        "on_sign burnt {max_on_sign} gas, too close to SIGN_CALLBACK_GAS"
+    );
 
     let activation = read_activation(&ctx, proposal_id).await;
     let hashes = activation["hashes"].as_array().unwrap();
@@ -836,7 +932,7 @@ async fn assert_multi_ping_signs_all(n: u64) -> testresult::TestResult {
 
 /// Small enough that the auto-ping chained from a 300 TGas `activate`
 /// signs every hash: after sputnik + on_get_proposal (15 + 20 TGas static)
-/// about 5 dispatches of 30 TGas fit; 4 leaves slack.
+/// about 5 dispatches of 45 TGas fit; 4 leaves slack.
 const HASH_COUNT_FOR_METRICS: u64 = 4;
 
 #[tokio::test]
