@@ -1,5 +1,5 @@
 use bigdecimal::{BigDecimal, ToPrimitive};
-use near_api::{AccountId, types::json::U64};
+use near_api::types::json::U64;
 use serde_json::Value;
 use std::{collections::HashMap, str::FromStr};
 
@@ -13,8 +13,6 @@ use crate::handlers::{
     },
     token::metadata::TokenMetadata,
 };
-
-const BULK_PAYMENT_CONTRACT_ID: &str = "bulkpayment.near";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedNotificationContent {
@@ -66,8 +64,7 @@ pub(crate) fn classify_proposal_kind(proposal_json: &Value) -> Option<String> {
         swap_status: None,
     };
 
-    let bulk_contract_id: AccountId = BULK_PAYMENT_CONTRACT_ID.parse().ok()?;
-    if BulkPayment::from_proposal_with_contract_id(&proposal, &bulk_contract_id).is_some() {
+    if BulkPayment::from_proposal(&proposal).is_some() {
         return Some("Batch Payment".to_string());
     }
     let proposal_action = extract_from_description(&proposal.description, "proposalaction");
@@ -80,7 +77,7 @@ pub(crate) fn classify_proposal_kind(proposal_json: &Value) -> Option<String> {
     if AssetExchangeInfo::from_proposal(&proposal).is_some() {
         return Some("Exchange".to_string());
     }
-    if PaymentInfo::from_proposal(&proposal, Some(&bulk_contract_id)).is_some() {
+    if PaymentInfo::from_proposal(&proposal).is_some() {
         return Some("Payment".to_string());
     }
     if let Some(stake) = StakeDelegationInfo::from_proposal(&proposal) {

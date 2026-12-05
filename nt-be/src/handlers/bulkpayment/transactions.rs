@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use near_api::NetworkConfig;
@@ -139,21 +139,36 @@ impl ContractPaymentStatus {
     }
 }
 
-/// A bulk-payment list id is the hex SHA-256 of the list, the same rule
-/// `bulkpayment.near` enforces in `validate_list_id`. Anything else cannot
-/// exist on-chain, so reject it before spending an RPC call.
-fn is_valid_list_id(list_id: &str) -> bool {
-    list_id.len() == 64 && list_id.chars().all(|c| c.is_ascii_hexdigit())
-}
+// A list id that isn't a well-formed hash cannot exist on-chain, so reject
+// it before spending an RPC call.
+use crate::handlers::proposals::scraper::is_valid_list_id;
 
 const INVALID_LIST_ID: &str = "Invalid list_id: expected a 64-character hex hash";
+
+/// Which bulk-payment contract holds the list: the one the proposal called.
+/// Defaults to the configured contract (lists created by this app); lists
+/// from proposals against an earlier contract pass it explicitly.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListContractQuery {
+    pub contract_id: Option<near_api::AccountId>,
+}
+
+impl ListContractQuery {
+    fn resolve(self, state: &AppState) -> near_api::AccountId {
+        self.contract_id
+            .unwrap_or_else(|| state.bulk_payment_contract_id.clone())
+    }
+}
 
 /// Get the status of a payment list
 #[tracing::instrument(level = "info", skip_all, fields(list_id = %list_id))]
 pub async fn get_list_status(
     State(state): State<Arc<AppState>>,
     Path(list_id): Path<String>,
+    Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<ListStatusResponse>, (StatusCode, Json<ListStatusResponse>)> {
+    let contract_id = contract.resolve(&state);
     if !is_valid_list_id(&list_id) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -164,13 +179,16 @@ pub async fn get_list_status(
             }),
         ));
     }
-    let cache_key = CacheKey::new("bulk-payment-status").with(&list_id).build();
+    let cache_key = CacheKey::new("bulk-payment-status")
+        .with(&contract_id)
+        .with(&list_id)
+        .build();
 
     let result = state
         .cache
         .clone()
         .cached_contract_call(CacheTier::ShortTerm, cache_key, async {
-            near_api::Contract(state.bulk_payment_contract_id.clone())
+            near_api::Contract(contract_id.clone())
                 .call_function(
                     "view_list",
                     serde_json::json!({
@@ -218,7 +236,9 @@ pub async fn get_list_status(
 pub async fn get_transactions(
     State(state): State<Arc<AppState>>,
     Path(list_id): Path<String>,
+    Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<TransactionsResponse>, (StatusCode, Json<TransactionsResponse>)> {
+    let contract_id = contract.resolve(&state);
     if !is_valid_list_id(&list_id) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -230,6 +250,7 @@ pub async fn get_transactions(
         ));
     }
     let cache_key = CacheKey::new("bulk-payment-transactions")
+        .with(&contract_id)
         .with(&list_id)
         .build();
 
@@ -237,7 +258,7 @@ pub async fn get_transactions(
         .cache
         .clone()
         .cached_contract_call(CacheTier::LongTerm, cache_key, async {
-            near_api::Contract(state.bulk_payment_contract_id.clone())
+            near_api::Contract(contract_id.clone())
                 .call_function(
                     "get_payment_transactions",
                     serde_json::json!({
@@ -273,7 +294,9 @@ pub async fn get_transactions(
 pub async fn get_transaction_hash(
     State(state): State<Arc<AppState>>,
     Path((list_id, recipient)): Path<(String, String)>,
+    Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<TransactionHashResponse>, (StatusCode, Json<TransactionHashResponse>)> {
+    let contract_id = contract.resolve(&state);
     if !is_valid_list_id(&list_id) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -286,13 +309,16 @@ pub async fn get_transaction_hash(
         ));
     }
     // First get the list to find the block height
-    let list_cache_key = CacheKey::new("bulk-payment-list").with(&list_id).build();
+    let list_cache_key = CacheKey::new("bulk-payment-list")
+        .with(&contract_id)
+        .with(&list_id)
+        .build();
 
     let list_result = state
         .cache
         .clone()
         .cached_contract_call(CacheTier::LongTerm, list_cache_key, async {
-            near_api::Contract(state.bulk_payment_contract_id.clone())
+            near_api::Contract(contract_id.clone())
                 .call_function(
                     "view_list",
                     serde_json::json!({
@@ -361,8 +387,8 @@ pub async fn get_transaction_hash(
     };
 
     // Look up the transaction hash by querying the block
-    let contract_id = state.bulk_payment_contract_id.to_string();
-    match lookup_transaction_hash(&state.archival_network, block_height, &contract_id).await {
+    match lookup_transaction_hash(&state.archival_network, block_height, contract_id.as_str()).await
+    {
         Ok(tx_hash) => Ok(Json(TransactionHashResponse {
             success: true,
             transaction_hash: Some(tx_hash),
@@ -490,8 +516,16 @@ mod list_id_tests {
 #[cfg(test)]
 mod tests {
     use crate::utils::test_utils::init_test_state;
-    use axum::extract::{Path, State};
+    use axum::extract::{Path, Query, State};
     use std::sync::Arc;
+
+    /// These lists live on the original `bulkpayment.near`; pass it
+    /// explicitly, as the frontend does for proposals that called it.
+    fn original_contract() -> Query<super::ListContractQuery> {
+        Query(super::ListContractQuery {
+            contract_id: Some("bulkpayment.near".parse().unwrap()),
+        })
+    }
 
     /// Direct transaction: olskik.near sent payout_batch directly to bulkpayment.near
     /// at block 182925042. Tests the TransactionProcessing fast path.
@@ -505,6 +539,7 @@ mod tests {
                 "d4feb004373547a3e07fb3a54e1ca2b54afbbad789d8e311440f829c51d8b989".to_string(),
                 "olskik.near".to_string(),
             )),
+            original_contract(),
         )
         .await
         .expect("Should resolve transaction hash");
@@ -528,6 +563,7 @@ mod tests {
                 "b2e7a99a6b2e78a41c707a0a59400e91695b3c491c22e1b0365d8b0c4e64b996".to_string(),
                 "megha19.near".to_string(),
             )),
+            original_contract(),
         )
         .await
         .expect("Should resolve transaction hash via receipt resolution");
@@ -545,9 +581,13 @@ mod tests {
     async fn test_get_list_status_unknown_list_is_404() {
         let state = init_test_state().await;
 
-        let (status, body) = super::get_list_status(State(Arc::new(state)), Path("0".repeat(64)))
-            .await
-            .expect_err("unknown list must fail");
+        let (status, body) = super::get_list_status(
+            State(Arc::new(state)),
+            Path("0".repeat(64)),
+            original_contract(),
+        )
+        .await
+        .expect_err("unknown list must fail");
 
         assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
         assert!(!body.success);
@@ -561,6 +601,7 @@ mod tests {
         let (status, body) = super::get_list_status(
             State(Arc::new(state)),
             Path("defuse-labs.sputnik-dao.near".to_string()),
+            original_contract(),
         )
         .await
         .expect_err("non-hash id must fail");
@@ -579,6 +620,7 @@ mod tests {
                 "0db7b48145f57efac4e8da1327062685597daf4bb144c0366518f9f1feaac184".to_string(),
                 "megdev.near".to_string(),
             )),
+            original_contract(),
         )
         .await
         .expect("Should resolve transaction hash");

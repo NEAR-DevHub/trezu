@@ -244,10 +244,12 @@ export function useProfile(accountId: string | null | undefined) {
 export function useBatchPayment(
     batchId: string | null | undefined,
     refetchInterval?: number | false,
+    /** Bulk-payment contract the proposal called (see BatchPaymentRequestData). */
+    contractId?: string,
 ) {
     return useQuery({
-        queryKey: ["batchPayment", batchId],
-        queryFn: () => getBatchPayment(batchId!),
+        queryKey: ["batchPayment", contractId ?? null, batchId],
+        queryFn: () => getBatchPayment(batchId!, contractId),
         enabled: !!batchId,
         staleTime: 1000 * 60 * 5, // 5 minutes (batch payment data doesn't change frequently once created)
         refetchInterval, // Enable interval refetching if provided

@@ -729,10 +729,20 @@ export function extractBatchPaymentRequestData(
         proposal.description,
     );
 
+    // The list lives on the contract this proposal called, which may be an
+    // earlier bulk-payment contract than the one configured today.
+    const contractId =
+        action.method_name === "approve_list"
+            ? functionCall.receiver_id
+            : typeof args.receiver_id === "string"
+              ? args.receiver_id
+              : undefined;
+
     return {
         tokenId,
         totalAmount,
         batchId,
+        ...(contractId ? { contractId } : {}),
         notes: title ? title : notes,
         ...(destinationAssetId ? { destinationAssetId } : {}),
     };
