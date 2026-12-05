@@ -696,16 +696,6 @@ async fn test_activate_rejects_too_many_hashes() -> testresult::TestResult {
     let ctx = setup().await?;
     bootstrap(&ctx).await?;
 
-    // The backend reads this view to decide how many recipients a DAO's
-    // subaccount can take (a missing method means legacy code).
-    let advertised: u32 = near_api::Contract(ctx.contract_id.clone())
-        .call_function("max_hashes_per_activation", json!({}))
-        .read_only()
-        .fetch_from(&ctx.network)
-        .await?
-        .data;
-    assert_eq!(advertised as usize, MAX_HASHES_PER_ACTIVATION);
-
     let csv = hash_csv(MAX_HASHES_PER_ACTIVATION as u64 + 1);
     let proposal_id = add_and_approve_proposal(&ctx, &csv).await?;
     activate(&ctx, proposal_id).await?;

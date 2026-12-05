@@ -19,8 +19,7 @@
 //!    `completed`.
 //!
 //! Why retries matter: v1.signer can fail individual signs (e.g. MPC
-//! timeouts). On legacy subaccounts (8 TGas per sign) large batches also
-//! starve the last signs; each retry handles fewer hashes, so it converges.
+//! timeouts); `retry_failed` puts them back to `Pending` for the next ping.
 //!
 use std::sync::Arc;
 
@@ -32,9 +31,6 @@ use sqlx::PgPool;
 
 use crate::AppState;
 
-/// Fallback `activate` deposit when the `activate_required_deposit` view
-/// can't be read. Covers legacy subaccounts (≤25 hashes).
-const FALLBACK_ACTIVATE_DEPOSIT: NearToken = NearToken::from_millinear(500); // 0.5 NEAR
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
 /// `retry_failed` rewrites the whole activation record (up to ~75 KB for
 /// 500 hashes); the contract tests reset all 500 well within this.
@@ -277,22 +273,14 @@ async fn activate_subaccount(
 ) -> Result<(), String> {
     // The sub states its worst-case deposit (storage for a full activation)
     // and refunds the excess once it knows the real hash count.
-    let deposit = match Contract(sub_id.clone())
+    // A failed read errors out; the worker retries on the next tick.
+    let deposit: NearToken = Contract(sub_id.clone())
         .call_function("activate_required_deposit", ())
-        .read_only::<NearToken>()
+        .read_only()
         .fetch_from(&state.network)
         .await
-    {
-        Ok(r) => r.data,
-        Err(e) => {
-            tracing::warn!(
-                "activate_required_deposit view failed on {}: {}; using fallback",
-                sub_id,
-                e
-            );
-            FALLBACK_ACTIVATE_DEPOSIT
-        }
-    };
+        .map_err(|e| format!("activate_required_deposit view: {}", e))?
+        .data;
     Contract(sub_id.clone())
         .call_function(
             "activate",
