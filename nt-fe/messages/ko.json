@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "트레저리에 이 결제를 위한 잔액이 부족합니다.",
+            "INSUFFICIENT_STORAGE": "트레저리에 이 요청을 온체인에 저장할 NEAR가 부족합니다. 트레저리에 NEAR를 조금 추가한 후 다시 시도하세요.",
             "REQUEST_EXPIRED": "이 요청은 승인되기 전에 만료되었습니다.",
             "REQUEST_NOT_ACTIVE": "이 요청은 더 이상 투표할 수 없습니다.",
             "ALREADY_VOTED": "이미 이 요청에 투표했습니다.",

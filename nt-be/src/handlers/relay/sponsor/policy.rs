@@ -26,6 +26,12 @@ use crate::{
 /// Maximum DAO-contract storage (in bytes) the relayer will compensate for a single
 /// `add_proposal`.
 const MAX_PROPOSAL_STORAGE_BYTES: u128 = 4000;
+/// Extra storage allowance per recipient payload hash of a confidential bulk
+/// proposal: 64 hex chars plus the comma in the description CSV.
+const BULK_HASH_STORAGE_BYTES: u128 = 65;
+/// Most recipient hashes the extra allowance covers: the confidential bulk
+/// contract's `MAX_HASHES_PER_ACTIVATION`.
+const MAX_BULK_HASHES: u128 = 500;
 /// Absolute ceiling on the NEAR the relayer will attach/front per relay.
 const MAX_SPONSORING: NearToken = NearToken::from_millinear(1200);
 /// Treasuries onboarded before this date keep bond-based attached-deposit sponsorship.
@@ -62,9 +68,12 @@ fn cutoff() -> DateTime<Utc> {
 ///
 /// `storage_bytes` is server-derived from the actual proposal; it is clamped to
 /// [`MAX_PROPOSAL_STORAGE_BYTES`] here so the sponsor never fronts more than the cap,
-/// regardless of proposal size.
-pub fn proposal_storage_cost(storage_bytes: u128) -> NearToken {
-    let bounded = storage_bytes.min(MAX_PROPOSAL_STORAGE_BYTES);
+/// regardless of proposal size. Confidential bulk proposals list up to 500
+/// recipient hashes in their description (~33 KB), so the cap grows by
+/// [`BULK_HASH_STORAGE_BYTES`] per listed hash, up to [`MAX_BULK_HASHES`].
+pub fn proposal_storage_cost(storage_bytes: u128, bulk_hashes: usize) -> NearToken {
+    let bulk_allowance = (bulk_hashes as u128).min(MAX_BULK_HASHES) * BULK_HASH_STORAGE_BYTES;
+    let bounded = storage_bytes.min(MAX_PROPOSAL_STORAGE_BYTES + bulk_allowance);
     STORAGE_COST_PER_BYTE.saturating_mul(bounded)
 }
 
@@ -159,6 +168,20 @@ mod tests {
 
     fn at(year: i32, month: u32, day: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(year, month, day, 0, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn proposal_storage_cap_grows_only_with_bulk_hashes() {
+        let bytes = |n: u128| STORAGE_COST_PER_BYTE.saturating_mul(n);
+        assert_eq!(proposal_storage_cost(1_000, 0), bytes(1_000));
+        assert_eq!(proposal_storage_cost(33_062, 0), bytes(4_000), "plain cap");
+        // The failing 500-recipient proposal on staging measured 33,062 bytes.
+        assert_eq!(proposal_storage_cost(33_062, 500), bytes(33_062));
+        assert_eq!(
+            proposal_storage_cost(1_000_000, 10_000),
+            bytes(4_000 + 500 * 65),
+            "allowance stops at 500 hashes"
+        );
     }
 
     #[test]

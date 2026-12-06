@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "La trésorerie n'a pas un solde suffisant pour ce paiement.",
+            "INSUFFICIENT_STORAGE": "La trésorerie n'a pas assez de NEAR pour enregistrer cette demande on-chain. Ajoutez un peu de NEAR à la trésorerie et réessayez.",
             "REQUEST_EXPIRED": "Cette demande a expiré avant d'être approuvée.",
             "REQUEST_NOT_ACTIVE": "Cette demande n'est plus ouverte au vote.",
             "ALREADY_VOTED": "Vous avez déjà voté sur cette demande.",

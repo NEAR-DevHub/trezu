@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "トレジャリーにこの支払いに十分な残高がありません。",
+            "INSUFFICIENT_STORAGE": "トレジャリーにこのリクエストをオンチェーンに保存するための NEAR が不足しています。トレジャリーに少し NEAR を追加して、もう一度お試しください。",
             "REQUEST_EXPIRED": "このリクエストは承認される前に期限切れになりました。",
             "REQUEST_NOT_ACTIVE": "このリクエストは投票を受け付けていません。",
             "ALREADY_VOTED": "このリクエストにはすでに投票済みです。",

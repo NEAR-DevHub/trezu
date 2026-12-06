@@ -32,7 +32,10 @@ impl RelayPlan {
     pub fn from_operation(operation: &RelayOperation) -> Result<Self, String> {
         let parsed = parse_relay(operation.treasury_id.clone(), &operation.submission_payload)?;
         let storage_cost = if parsed.proposal_storage_bytes > 0 {
-            policy::proposal_storage_cost(parsed.proposal_storage_bytes)
+            policy::proposal_storage_cost(
+                parsed.proposal_storage_bytes,
+                parsed.operation.confidential_bulk_hash_count(),
+            )
         } else {
             NearToken::from_near(0)
         };

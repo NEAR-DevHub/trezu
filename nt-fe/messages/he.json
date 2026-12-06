@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "בקופה אין יתרה מספקת לתשלום זה.",
+            "INSUFFICIENT_STORAGE": "בקופה אין מספיק NEAR כדי לשמור את הבקשה הזו על השרשרת. הוסיפו מעט NEAR לקופה ונסו שוב.",
             "REQUEST_EXPIRED": "תוקף הבקשה פג לפני שאושרה.",
             "REQUEST_NOT_ACTIVE": "הבקשה הזו כבר אינה פתוחה להצבעה.",
             "ALREADY_VOTED": "כבר הצבעתם על בקשה זו.",

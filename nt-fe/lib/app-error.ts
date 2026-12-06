@@ -20,6 +20,7 @@ export type AppErrorCode = (typeof APP_ERROR_CODES)[number];
 
 export const TX_FAILURE_REASONS = [
     "INSUFFICIENT_BALANCE",
+    "INSUFFICIENT_STORAGE",
     "REQUEST_EXPIRED",
     "REQUEST_NOT_ACTIVE",
     "ALREADY_VOTED",

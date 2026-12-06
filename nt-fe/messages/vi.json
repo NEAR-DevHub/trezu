@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Kho quỹ không đủ số dư cho khoản thanh toán này.",
+            "INSUFFICIENT_STORAGE": "Kho quỹ không đủ NEAR để lưu yêu cầu này trên chuỗi. Hãy nạp thêm một ít NEAR vào kho quỹ rồi thử lại.",
             "REQUEST_EXPIRED": "Yêu cầu này đã hết hạn trước khi được chấp thuận.",
             "REQUEST_NOT_ACTIVE": "Yêu cầu này không còn mở để bỏ phiếu.",
             "ALREADY_VOTED": "Bạn đã bỏ phiếu cho yêu cầu này rồi.",

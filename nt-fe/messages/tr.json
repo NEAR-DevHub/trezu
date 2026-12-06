@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Hazinede bu ödeme için yeterli bakiye yok.",
+            "INSUFFICIENT_STORAGE": "Hazinede bu talebi zincire kaydetmek için yeterli NEAR yok. Hazineye biraz NEAR ekleyip tekrar deneyin.",
             "REQUEST_EXPIRED": "Bu isteğin süresi onaylanmadan önce doldu.",
             "REQUEST_NOT_ACTIVE": "Bu istek artık oylamaya açık değil.",
             "ALREADY_VOTED": "Bu istek için zaten oy kullandınız.",
