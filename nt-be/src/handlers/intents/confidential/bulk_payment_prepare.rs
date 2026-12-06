@@ -137,6 +137,19 @@ fn extract_leg_quote(quote_response: &Value, leg: &str) -> Result<LegQuote, (Sta
     })
 }
 
+fn format_deadline(deadline: chrono::DateTime<chrono::Utc>) -> String {
+    deadline.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// Deadline for recipient leg `index`: the DAO deadline moved `index` ms
+/// earlier. 1Click rejects identical quote requests ("Collision detected
+/// when saving a quote to DB"), and paying the same recipient the same
+/// amount twice in one list is legitimate, so every leg needs its own
+/// request. Moving earlier keeps every leg inside the proposal period.
+fn recipient_leg_deadline(deadline: chrono::DateTime<chrono::Utc>, index: usize) -> String {
+    format_deadline(deadline - chrono::Duration::milliseconds(index as i64))
+}
+
 /// Build a 1Click quote body for a recipient leg (sub → recipient).
 /// No app fee on bulk legs.
 ///
@@ -436,10 +449,8 @@ pub async fn bulk_payment_prepare(
         crate::handlers::intents::confidential::refresh_bulk_dao_jwt(&state, &request.dao_id)
             .await?;
 
-    let deadline = quote_deadline_for_dao(&state, &dao_account)
-        .await?
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string();
+    let deadline_at = quote_deadline_for_dao(&state, &dao_account).await?;
+    let deadline = format_deadline(deadline_at);
     let slippage = request.slippage_tolerance.unwrap_or(100);
 
     let destination_asset: &str = if request.to_near_com {
@@ -465,7 +476,8 @@ pub async fn bulk_payment_prepare(
     let recipient_futures = request
         .payments
         .iter()
-        .map(|payment| {
+        .enumerate()
+        .map(|(index, payment)| {
             build_recipient_quote_body(
                 &state,
                 &request.dao_id,
@@ -473,7 +485,7 @@ pub async fn bulk_payment_prepare(
                 &request.origin_asset,
                 destination_asset,
                 request.to_near_com,
-                &deadline,
+                &recipient_leg_deadline(deadline_at, index),
                 slippage,
             )
         })
@@ -656,7 +668,7 @@ pub async fn bulk_payment_prepare(
 
 #[cfg(test)]
 mod tests {
-    use super::MAX_RECIPIENTS_PER_BULK_PAYMENT;
+    use super::{MAX_RECIPIENTS_PER_BULK_PAYMENT, format_deadline, recipient_leg_deadline};
     use crate::{
         routes::create_routes,
         utils::test_utils::{
@@ -702,5 +714,31 @@ mod tests {
             .await
             .expect("count bulk payments");
         assert_eq!(persisted, 0, "nothing persisted when over the cap");
+    }
+
+    #[test]
+    fn recipient_leg_deadlines_are_distinct_and_never_later() {
+        let base = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:00:00.000Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let deadlines: Vec<String> = (0..MAX_RECIPIENTS_PER_BULK_PAYMENT)
+            .map(|i| recipient_leg_deadline(base, i))
+            .collect();
+
+        assert_eq!(deadlines[0], format_deadline(base));
+        assert_eq!(deadlines[1], "2026-12-10T11:59:59.999Z");
+        assert_eq!(
+            deadlines
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            deadlines.len(),
+            "every leg gets its own deadline"
+        );
+        assert!(
+            deadlines
+                .iter()
+                .all(|d| d.as_str() <= deadlines[0].as_str())
+        );
     }
 }
