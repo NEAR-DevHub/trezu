@@ -646,7 +646,7 @@ impl BulkPaymentContract {
                         args_json.into_bytes(),
                         NearToken::from_yoctonear(1),
                         FT_WITHDRAW_GAS,
-                    ).detach());
+                    ));
                 } else if is_native_token(&list.token_id) {
                     // Native NEAR transfer — recipient must be a valid NEAR AccountId
                     let recipient: AccountId = payment.recipient.parse().unwrap_or_else(|_| {
