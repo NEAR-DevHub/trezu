@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "金库余额不足，无法完成此笔付款。",
+            "INSUFFICIENT_STORAGE": "金库的 NEAR 不足以在链上存储此请求。请向金库充值少量 NEAR 后重试。",
             "REQUEST_EXPIRED": "该请求在获批前已过期。",
             "REQUEST_NOT_ACTIVE": "该请求已不再开放投票。",
             "ALREADY_VOTED": "您已对该请求投过票。",

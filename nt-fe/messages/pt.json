@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "A tesouraria não tem saldo suficiente para este pagamento.",
+            "INSUFFICIENT_STORAGE": "A tesouraria não tem NEAR suficiente para armazenar este pedido on-chain. Adicione um pouco de NEAR à tesouraria e tente novamente.",
             "REQUEST_EXPIRED": "Esta solicitação expirou antes de ser aprovada.",
             "REQUEST_NOT_ACTIVE": "Esta solicitação não está mais aberta para votação.",
             "ALREADY_VOTED": "Você já votou nesta solicitação.",

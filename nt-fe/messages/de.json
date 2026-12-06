@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Die Treasury hat nicht genug Guthaben für diese Zahlung.",
+            "INSUFFICIENT_STORAGE": "Die Treasury hat nicht genug NEAR, um diese Anfrage on-chain zu speichern. Füge der Treasury etwas NEAR hinzu und versuche es erneut.",
             "REQUEST_EXPIRED": "Diese Anfrage ist abgelaufen, bevor sie genehmigt wurde.",
             "REQUEST_NOT_ACTIVE": "Diese Anfrage ist nicht mehr zur Abstimmung offen.",
             "ALREADY_VOTED": "Sie haben bereits über diese Anfrage abgestimmt.",

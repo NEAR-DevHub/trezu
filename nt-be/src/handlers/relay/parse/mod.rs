@@ -36,7 +36,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    handlers::intents::confidential::submitter::extract_v1_signer_hash_from_kind,
+    handlers::{
+        intents::confidential::submitter::extract_v1_signer_hash_from_kind,
+        proposals::scraper::extract_from_description,
+    },
     utils::api_error::ApiError,
 };
 
@@ -288,6 +291,30 @@ impl RelayOperation {
                 .collect(),
             RelayOperation::Votes(_) => Vec::new(),
         }
+    }
+
+    /// Recipient payload hashes listed in the descriptions of the confidential
+    /// bulk proposals being added (proposals that sign via `v1.signer`).
+    /// Sizes the extra storage the sponsor fronts for them. Zero for votes.
+    pub fn confidential_bulk_hash_count(&self) -> usize {
+        let RelayOperation::AddProposals(proposals) = self else {
+            return 0;
+        };
+        proposals
+            .iter()
+            .filter(|proposal| extract_v1_signer_hash_from_kind(&proposal.kind).is_some())
+            .filter_map(|proposal| {
+                extract_from_description(&proposal.description, "Payload Hashes")
+            })
+            .map(|csv| {
+                csv.split(',')
+                    .filter(|hash| {
+                        let hash = hash.trim();
+                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .count()
+            })
+            .sum()
     }
 
     /// Confidential `v1.signer` payload hashes referenced by the votes, in order,
@@ -702,6 +729,46 @@ mod tests {
             operation.confidential_payloads_with_ids(),
             vec![("aaaa".to_owned(), 1), ("bbbb".to_owned(), 2)]
         );
+    }
+
+    #[test]
+    fn counts_bulk_hashes_only_on_confidential_proposals() {
+        let signer_kind = json!({
+            "FunctionCall": {
+                "receiver_id": "v1.signer",
+                "actions": [{
+                    "method_name": "sign",
+                    "args": b64(&json!({ "request": { "payload_v2": { "Eddsa": "ab" } } })),
+                }]
+            }
+        });
+        let description = format!(
+            "* Proposal Action: confidential <br>* Payload Hashes: {},{}, not-a-hash ,{} <br>* Notes: x",
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(63),
+        );
+        let proposal = |kind: Value| ProposalInput {
+            description: description.clone(),
+            kind,
+        };
+
+        let bulk = RelayOperation::AddProposals(vec![proposal(signer_kind.clone())]);
+        assert_eq!(
+            bulk.confidential_bulk_hash_count(),
+            2,
+            "only valid hashes count"
+        );
+
+        let plain = RelayOperation::AddProposals(vec![proposal(json!("Vote"))]);
+        assert_eq!(
+            plain.confidential_bulk_hash_count(),
+            0,
+            "hashes in a non-confidential proposal earn no allowance"
+        );
+
+        let votes = RelayOperation::Votes(vec![]);
+        assert_eq!(votes.confidential_bulk_hash_count(), 0);
     }
 
     #[test]

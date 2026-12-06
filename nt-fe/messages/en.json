@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "The treasury doesn't have enough balance for this payment.",
+            "INSUFFICIENT_STORAGE": "The treasury doesn't have enough NEAR to store this request on-chain. Add a little NEAR to the treasury and try again.",
             "REQUEST_EXPIRED": "This request expired before it was approved.",
             "REQUEST_NOT_ACTIVE": "This request is no longer open for voting.",
             "ALREADY_VOTED": "You've already voted on this request.",

@@ -3023,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Treasury tidak memiliki saldo yang cukup untuk pembayaran ini.",
+            "INSUFFICIENT_STORAGE": "Treasury tidak memiliki cukup NEAR untuk menyimpan permintaan ini on-chain. Tambahkan sedikit NEAR ke treasury lalu coba lagi.",
             "REQUEST_EXPIRED": "Permintaan ini kedaluwarsa sebelum disetujui.",
             "REQUEST_NOT_ACTIVE": "Permintaan ini tidak lagi terbuka untuk pemungutan suara.",
             "ALREADY_VOTED": "Anda sudah memberikan suara pada permintaan ini.",
