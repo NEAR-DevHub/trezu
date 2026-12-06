@@ -939,6 +939,7 @@ export interface BatchPaymentResponse {
  */
 export async function getBatchPayment(
     batchId: string,
+    contractId?: string,
 ): Promise<BatchPaymentResponse | null> {
     if (!batchId) return null;
 
@@ -946,7 +947,7 @@ export async function getBatchPayment(
         const url = `${BACKEND_API_BASE}/bulk-payment/get`;
 
         const response = await axios.get<BatchPaymentResponse>(url, {
-            params: { batchId: batchId },
+            params: { batchId, contractId },
         });
 
         return response.data;
@@ -1221,12 +1222,15 @@ export interface OpenTreasuryResponse {
  */
 export async function getBulkPaymentListStatus(
     listId: string,
+    contractId?: string,
 ): Promise<BulkPaymentListStatusResponse | null> {
     if (!listId) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}`;
-        const response = await axios.get<BulkPaymentListStatusResponse>(url);
+        const response = await axios.get<BulkPaymentListStatusResponse>(url, {
+            params: { contractId },
+        });
         return response.data;
     } catch (error) {
         console.error(
@@ -1243,12 +1247,15 @@ export async function getBulkPaymentListStatus(
  */
 export async function getBulkPaymentTransactions(
     listId: string,
+    contractId?: string,
 ): Promise<BulkPaymentTransactionsResponse | null> {
     if (!listId) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transactions`;
-        const response = await axios.get<BulkPaymentTransactionsResponse>(url);
+        const response = await axios.get<BulkPaymentTransactionsResponse>(url, {
+            params: { contractId },
+        });
         return response.data;
     } catch (error) {
         console.error(
@@ -1266,13 +1273,16 @@ export async function getBulkPaymentTransactions(
 export async function getBulkPaymentTransactionHash(
     listId: string,
     recipient: string,
+    contractId?: string,
 ): Promise<BulkPaymentTransactionHashResponse | null> {
     if (!listId || !recipient) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transaction/${encodeURI(recipient)}`;
-        const response =
-            await axios.get<BulkPaymentTransactionHashResponse>(url);
+        const response = await axios.get<BulkPaymentTransactionHashResponse>(
+            url,
+            { params: { contractId } },
+        );
         return response.data;
     } catch (error) {
         console.error(

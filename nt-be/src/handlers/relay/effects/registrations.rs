@@ -22,7 +22,9 @@ use serde::de::DeserializeOwned;
 use crate::{
     AppState,
     handlers::{
-        proposals::scraper::{fetch_batch_payment_list, fetch_proposal},
+        proposals::scraper::{
+            fetch_batch_payment_list, fetch_proposal, is_known_bulk_contract, is_valid_list_id,
+        },
         relay::parse::ProposalKind,
     },
     utils::contract_read_error::ContractReadError,
@@ -92,6 +94,8 @@ fn decode_args<T: DeserializeOwned>(encoded: &str) -> Option<T> {
 
 /// A bulk payment list whose recipients must be registered on `token`.
 struct BulkList {
+    /// The bulk-payment contract the proposal funds; the list lives there.
+    contract: AccountId,
     token: AccountId,
     list_id: String,
 }
@@ -138,13 +142,17 @@ pub(crate) async fn derive_targets_for_proposal(
     let ClassifiedTargets {
         mut direct,
         bulk_lists,
-    } = classify_kind(&proposal.kind, &state.bulk_payment_contract_id, treasury_id);
+    } = classify_kind(&proposal.kind, treasury_id);
 
-    // Expand each bulk list's recipients via the on-chain list.
-    for BulkList { token, list_id } in bulk_lists {
-        match fetch_batch_payment_list(&state.network, &list_id, &state.bulk_payment_contract_id)
-            .await
-        {
+    // Expand each bulk list's recipients via the on-chain list, read from
+    // the contract the proposal funds.
+    for BulkList {
+        contract,
+        token,
+        list_id,
+    } in bulk_lists
+    {
+        match fetch_batch_payment_list(&state.network, &list_id, &contract).await {
             Ok(list) => {
                 for payment in list.payments {
                     // Non-NEAR (cross-chain) recipients can't be NEP-141 registered.
@@ -182,11 +190,7 @@ pub(crate) async fn derive_targets_for_proposal(
 ///   treasury itself on the wrap contract, otherwise `near_deposit` deducts
 ///   the registration cost from the attached deposit and a batched
 ///   `ft_transfer` of the full amount overdraws the wNEAR balance.
-fn classify_kind(
-    kind: &serde_json::Value,
-    bulk_contract: &AccountId,
-    treasury_id: &AccountId,
-) -> ClassifiedTargets {
+fn classify_kind(kind: &serde_json::Value, treasury_id: &AccountId) -> ClassifiedTargets {
     let mut classified = ClassifiedTargets::default();
 
     let kind = ProposalKind::from_value(kind);
@@ -226,16 +230,17 @@ fn classify_kind(
                     });
                 }
             }
-            // `ft_transfer_call` on a token contract. To the bulk contract →
-            // register the bulk contract + every NEAR recipient; otherwise →
-            // register the call's receiver.
+            // `ft_transfer_call` on a token contract. Funding a list on a
+            // known bulk contract → register it + every NEAR recipient;
+            // otherwise → register the call's receiver.
             "ft_transfer_call" => {
                 let Some(args) = decode_args::<FtTransferCallArgs>(&action.args) else {
                     continue;
                 };
                 let token_id = func_call.receiver_id.clone();
-                if args.receiver_id == *bulk_contract {
-                    classified.push_bulk(bulk_contract, token_id, args.msg);
+                if is_valid_list_id(&args.msg) && is_known_bulk_contract(args.receiver_id.as_str())
+                {
+                    classified.push_bulk(args.receiver_id, token_id, args.msg);
                 } else {
                     classified.direct.insert(Registration {
                         account_id: args.receiver_id,
@@ -243,13 +248,15 @@ fn classify_kind(
                     });
                 }
             }
-            // Intents bulk payment: `mt_transfer_call` to the bulk contract on
+            // Intents bulk payment: `mt_transfer_call` funding a bulk list on
             // `intents.near`, where the underlying token is a `nep141:` asset.
             "mt_transfer_call" => {
                 let Some(args) = decode_args::<MtTransferCallArgs>(&action.args) else {
                     continue;
                 };
-                if args.receiver_id != *bulk_contract {
+                if !is_valid_list_id(&args.msg)
+                    || !is_known_bulk_contract(args.receiver_id.as_str())
+                {
                     continue;
                 }
                 let Some(contract) = extract_intents_contract(&args.token_id) else {
@@ -258,7 +265,7 @@ fn classify_kind(
                 let Ok(token_id) = contract.parse::<AccountId>() else {
                     continue;
                 };
-                classified.push_bulk(bulk_contract, token_id, args.msg);
+                classified.push_bulk(args.receiver_id, token_id, args.msg);
             }
             _ => {}
         }
@@ -270,14 +277,16 @@ fn classify_kind(
 impl ClassifiedTargets {
     /// Register the bulk payment contract on `token` and queue its recipient
     /// list (identified by `list_id`) for expansion.
-    fn push_bulk(&mut self, bulk_contract: &AccountId, token: AccountId, list_id: String) {
+    fn push_bulk(&mut self, bulk_contract: AccountId, token: AccountId, list_id: String) {
         self.direct.insert(Registration {
             account_id: bulk_contract.clone(),
             token_id: token.clone(),
         });
-        if !list_id.is_empty() {
-            self.bulk_lists.push(BulkList { token, list_id });
-        }
+        self.bulk_lists.push(BulkList {
+            contract: bulk_contract,
+            token,
+            list_id,
+        });
     }
 }
 
@@ -286,9 +295,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn bulk() -> AccountId {
-        "bulkpayment.near".parse().unwrap()
-    }
+    /// Well-formed list ids (64 hex chars, as the bulk contract requires).
+    const LIST_7: &str = "7777777777777777777777777777777777777777777777777777777777777777";
+    const LIST_9: &str = "9999999999999999999999999999999999999999999999999999999999999999";
 
     fn treasury() -> AccountId {
         "mydao.sputnik-dao.near".parse().unwrap()
@@ -323,7 +332,7 @@ mod tests {
     #[test]
     fn transfer_ft_registers_recipient() {
         let kind = json!({ "Transfer": { "token_id": "usdc.near", "receiver_id": "alice.near" } });
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(out.direct, regs(&[("alice.near", "usdc.near")]));
         assert!(out.bulk_lists.is_empty());
     }
@@ -331,11 +340,11 @@ mod tests {
     #[test]
     fn transfer_native_registers_nothing() {
         let kind = json!({ "Transfer": { "token_id": "", "receiver_id": "alice.near" } });
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert!(out.direct.is_empty());
 
         let kind = json!({ "Transfer": { "token_id": "near", "receiver_id": "alice.near" } });
-        assert!(classify_kind(&kind, &bulk(), &treasury()).direct.is_empty());
+        assert!(classify_kind(&kind, &treasury()).direct.is_empty());
     }
 
     #[test]
@@ -347,7 +356,7 @@ mod tests {
                 json!({ "receiver_id": "deposit.near", "amount": "5" }),
             )],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(out.direct, regs(&[("deposit.near", "usdc.near")]));
         assert!(out.bulk_lists.is_empty());
     }
@@ -367,7 +376,7 @@ mod tests {
                 ),
             ],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(
             out.direct,
             regs(&[
@@ -382,7 +391,7 @@ mod tests {
         // Pure wrap proposal (NEAR -> wNEAR): the treasury must be registered
         // so near_deposit does not spend part of the attached deposit.
         let kind = function_call_kind("wrap.near", vec![fc_action("near_deposit", json!({}))]);
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(out.direct, regs(&[("mydao.sputnik-dao.near", "wrap.near")]));
         assert!(out.bulk_lists.is_empty());
     }
@@ -396,7 +405,7 @@ mod tests {
                 json!({ "receiver_id": "somecontract.near", "amount": "5", "msg": "x" }),
             )],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(out.direct, regs(&[("somecontract.near", "usdc.near")]));
         assert!(out.bulk_lists.is_empty());
     }
@@ -407,14 +416,15 @@ mod tests {
             "usdc.near",
             vec![fc_action(
                 "ft_transfer_call",
-                json!({ "receiver_id": "bulkpayment.near", "amount": "5", "msg": "list-7" }),
+                json!({ "receiver_id": "bulk-helper.near", "amount": "5", "msg": LIST_7 }),
             )],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
-        assert_eq!(out.direct, regs(&[("bulkpayment.near", "usdc.near")]));
+        let out = classify_kind(&kind, &treasury());
+        assert_eq!(out.direct, regs(&[("bulk-helper.near", "usdc.near")]));
         assert_eq!(out.bulk_lists.len(), 1);
         assert_eq!(out.bulk_lists[0].token, acc("usdc.near"));
-        assert_eq!(out.bulk_lists[0].list_id, "list-7");
+        assert_eq!(out.bulk_lists[0].contract, acc("bulk-helper.near"));
+        assert_eq!(out.bulk_lists[0].list_id, LIST_7);
     }
 
     #[test]
@@ -424,21 +434,54 @@ mod tests {
             vec![fc_action(
                 "mt_transfer_call",
                 json!({
-                    "receiver_id": "bulkpayment.near",
+                    "receiver_id": "bulk-helper.near",
                     "token_id": "nep141:usdt.tether-token.near",
                     "amount": "5",
-                    "msg": "list-9"
+                    "msg": LIST_9
                 }),
             )],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(
             out.direct,
-            regs(&[("bulkpayment.near", "usdt.tether-token.near")])
+            regs(&[("bulk-helper.near", "usdt.tether-token.near")])
         );
         assert_eq!(out.bulk_lists.len(), 1);
         assert_eq!(out.bulk_lists[0].token, acc("usdt.tether-token.near"));
-        assert_eq!(out.bulk_lists[0].list_id, "list-9");
+        assert_eq!(out.bulk_lists[0].list_id, LIST_9);
+    }
+
+    /// A list funded on the deprecated `bulkpayment.near` factory registers
+    /// and expands from that contract.
+    #[test]
+    fn ft_transfer_call_bulk_on_deprecated_contract_uses_that_contract() {
+        let kind = function_call_kind(
+            "usdc.near",
+            vec![fc_action(
+                "ft_transfer_call",
+                json!({ "receiver_id": "bulkpayment.near", "amount": "5", "msg": LIST_7 }),
+            )],
+        );
+        let out = classify_kind(&kind, &treasury());
+        assert_eq!(out.direct, regs(&[("bulkpayment.near", "usdc.near")]));
+        assert_eq!(out.bulk_lists.len(), 1);
+        assert_eq!(out.bulk_lists[0].contract, acc("bulkpayment.near"));
+    }
+
+    /// An unknown contract could serve a made-up list, so its "list" is never
+    /// expanded into sponsor-paid registrations; only the receiver is.
+    #[test]
+    fn bulk_shape_on_unknown_contract_registers_only_the_receiver() {
+        let kind = function_call_kind(
+            "usdc.near",
+            vec![fc_action(
+                "ft_transfer_call",
+                json!({ "receiver_id": "evil.near", "amount": "5", "msg": LIST_7 }),
+            )],
+        );
+        let out = classify_kind(&kind, &treasury());
+        assert_eq!(out.direct, regs(&[("evil.near", "usdc.near")]));
+        assert!(out.bulk_lists.is_empty());
     }
 
     #[test]
@@ -451,7 +494,7 @@ mod tests {
                 json!({ "receiver_id": "1click.near", "token_id": "nep141:usdc.near", "amount": "5" }),
             )],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert!(out.direct.is_empty());
         assert!(out.bulk_lists.is_empty());
     }
@@ -462,22 +505,22 @@ mod tests {
             "wrap.near",
             vec![fc_action("near_withdraw", json!({ "amount": "5" }))],
         );
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert!(out.direct.is_empty());
 
         // approve_list (NEAR bulk) — no FT registration.
         let kind = function_call_kind(
-            "bulkpayment.near",
-            vec![fc_action("approve_list", json!({ "list_id": "list-1" }))],
+            "bulk-helper.near",
+            vec![fc_action("approve_list", json!({ "list_id": LIST_7 }))],
         );
-        assert!(classify_kind(&kind, &bulk(), &treasury()).direct.is_empty());
+        assert!(classify_kind(&kind, &treasury()).direct.is_empty());
     }
 
     #[test]
     fn non_payment_kind_registers_nothing() {
         // Unmodelled proposal kinds (e.g. ChangePolicy) must classify cleanly to none.
         let kind = json!({ "ChangePolicy": { "policy": {} } });
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert!(out.direct.is_empty());
         assert!(out.bulk_lists.is_empty());
     }
@@ -492,7 +535,7 @@ mod tests {
             )
         };
         let kind = function_call_kind("usdc.near", vec![transfer(), transfer()]);
-        let out = classify_kind(&kind, &bulk(), &treasury());
+        let out = classify_kind(&kind, &treasury());
         assert_eq!(out.direct, regs(&[("deposit.near", "usdc.near")]));
     }
 
@@ -507,7 +550,7 @@ mod tests {
                 json!({ "receiver_id": "alice.near", "amount": "5" }),
             )],
         );
-        let classified = classify_kind(&kind, &bulk(), &treasury());
+        let classified = classify_kind(&kind, &treasury());
         assert_eq!(classified.direct, regs(&[("alice.near", "evil.near")]));
     }
 }

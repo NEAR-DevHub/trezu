@@ -2,9 +2,11 @@ import { http as axios } from "@/lib/http";
 import { storageDepositAction } from "@/lib/near-proposal-builders";
 import { jsonToBase64 } from "@/lib/utils";
 
-// Bulk Payment Contract Configuration
+// Bulk Payment Contract Configuration. Where new bulk payments are created;
+// the old `bulkpayment.near` factory is deprecated, but proposals that called
+// it are still read from it (see getBulkPaymentTarget).
 export const BULK_PAYMENT_CONTRACT_ID =
-    process.env.NEXT_PUBLIC_BULK_PAYMENT_CONTRACT_ID || "bulkpayment.near";
+    process.env.NEXT_PUBLIC_BULK_PAYMENT_CONTRACT_ID || "bulk-helper.near";
 
 // Backend API base URL
 const BACKEND_API_BASE =
@@ -16,7 +18,7 @@ export const MAX_RECIPIENTS_PER_BULK_PAYMENT = 25;
 // Maximum number of recipients per confidential bulk payment. Bounded by
 // MAX_HASHES_PER_ACTIVATION in contracts/confidential-bulk-payment; keep in
 // sync with nt-be bulk_payment_prepare.rs.
-export const MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT = 200;
+export const MAX_RECIPIENTS_PER_CONFIDENTIAL_BULK_PAYMENT = 500;
 
 /**
  * Generate a deterministic list_id (SHA-256 hash of canonical JSON)

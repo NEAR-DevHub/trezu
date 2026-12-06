@@ -340,7 +340,7 @@ mod tests {
                 dao_id, bulk_account_id, header_payload_hash, recipient_payload_hashes,
                 status, proposal_id
             )
-            VALUES ($1, 'watch.bulkpayment.near', $2, ARRAY['r1', 'r2', 'r3'], $3, $4)
+            VALUES ($1, 'watch.bulk-helper.near', $2, ARRAY['r1', 'r2', 'r3'], $3, $4)
             "#,
         )
         .bind(DAO)

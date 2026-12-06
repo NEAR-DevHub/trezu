@@ -16,7 +16,7 @@ opens Bulk payments page
   → GET  …/bulk-payment/activation            (status: inactive)
 clicks "Start activation"
   → POST …/bulk-payment/activation/prepare
-                                  ensures <prefix>.bulkpayment.near
+                                  ensures <prefix>.bulk-helper.near
                                   exists + MPC-bootstrapped
                                   (factory call, subsidized, idempotent)
                                   builds v1.signer `sign` auth proposal,

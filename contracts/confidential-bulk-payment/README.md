@@ -52,22 +52,23 @@ External calls (typed proxies in [`mpc.rs`](src/mpc.rs), [`intents.rs`](src/inte
 - State → `Ready { mpc_public_key }`. Failure → `Failed { reason }`; anyone can call `retry_bootstrap`.
 
 ### 3. Activate (anyone, payable)
-`activate(proposal_id)` — caller attaches `activate_required_deposit()` worth of NEAR (worst-case storage for `MAX_HASHES_PER_ACTIVATION`=200 entries + 1 yocto per sign). Contract:
+`activate(proposal_id)` — caller attaches `activate_required_deposit()` worth of NEAR (worst-case storage for `MAX_HASHES_PER_ACTIVATION`=500 entries + 1 yocto per sign) and at least `MIN_ACTIVATE_GAS` (50 TGas), so the proposal fetch and `on_get_proposal` always get their full budgets. Contract:
 - Calls `owner_dao.get_proposal(id)`.
 - Validates: `status == Approved`, `kind.FunctionCall.receiver == v1.signer`, header action = `sign`.
 - Parses `payload_hashes` from description (CSV or JSON; mirrors `extract_from_description` in `nt-be`).
 - Each hash → `HashEntry { status: Pending | Invalid }`. Bad hex marked Invalid, not aborted.
 - Refunds excess deposit to caller (actual storage cost based on real `hashes.len()`).
+- Chains a first `ping` capped at `INITIAL_PING_MAX_SIGNS` (10) signs.
 
 ### 4. Ping (anyone)
-`ping(proposal_id)` — iterates `Pending` entries while gas budget allows (8 TGas attached + 5 TGas callback + 15 TGas reserve per iter ⇒ ~22 signs per 300 TGas ping):
+`ping(proposal_id, max_signs?)` — iterates `Pending` entries until `max_signs` are dispatched or the gas budget runs low (20 TGas attached to each `sign` — v1.signer requires ≥ 15 TGas — + 20 TGas callback + 5 TGas per iteration, keeping 15 TGas to write the activation back ⇒ ~21 signs per 1 PGas ping). The callback budget is large because `on_sign` rewrites the whole activation record (~75 KB at 500 signed hashes); the 500-hash integration test asserts it stays under 75% of the budget:
 - Dispatches `v1.signer.sign(request)` with 1-yocto deposit.
 - Marks entry `Signing`.
 - Callback `on_sign` parses `MpcSignResponse::Ed25519 { signature }` → `Signed { signature: [u8; 64] }`. Failure → `SignFailed { reason }`.
 - Cursor advances; activation state moves `Ready { cursor }` → `Done` when all entries non-`Pending`.
 
 ### 5. Retry failed (anyone)
-`retry_failed(proposal_id)` resets `SignFailed` entries to `Pending`, rewinds cursor, state back to `Ready`. Next `ping` will retry them.
+`retry_failed(proposal_id)` resets `SignFailed` entries to `Pending`, rewinds cursor, state back to `Ready`. Next `ping` will retry them. It is one read and one write of the activation record, so resetting all 500 entries fits easily in one call (tested).
 
 ---
 
@@ -86,7 +87,7 @@ Computed dynamically via `env::storage_byte_cost()`:
 - `BYTES_PER_ACTIVATION = 130` (status + payer + Vec hdr + map entry)
 - Plus 1 yocto per hash for `sign` deposits.
 
-Worst-case at 200 hashes, current mainnet rate (1e19 yocto/byte): ~0.4 NEAR. View `activate_required_deposit()` returns this; backend reads it before submitting.
+Worst-case at 500 hashes, current mainnet rate (1e19 yocto/byte): ~0.75 NEAR. View `activate_required_deposit()` returns this; backend reads it before submitting.
 
 ---
 

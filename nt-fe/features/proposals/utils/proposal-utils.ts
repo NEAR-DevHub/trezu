@@ -16,9 +16,7 @@ import { WRAP_NEAR_TOKEN_ID } from "@/constants/network-ids";
 import { PUBLIC_TO_CONFIDENTIAL_ACTION } from "@/constants/proposal-actions";
 import { isIntentsDepositKind } from "@/lib/near-proposal-builders";
 import { hasOmniMarker } from "@/features/omni/envelope";
-
-const BULK_PAYMENT_CONTRACT_ID =
-    process.env.NEXT_PUBLIC_BULK_PAYMENT_CONTRACT_ID || "bulkpayment.near";
+import { getBulkPaymentTarget } from "./bulk-payment-target";
 
 function isVestingProposal(proposal: Proposal): boolean {
     if (!("FunctionCall" in proposal.kind)) return false;
@@ -30,56 +28,15 @@ function isVestingProposal(proposal: Proposal): boolean {
     return isLockup && firstAction?.method_name === "create";
 }
 
+/**
+ * Bulk payments are recognized by call shape (approve_list, or a
+ * transfer_call funding a list id), on whichever contract they target — old
+ * proposals called the deprecated `bulkpayment.near` factory, new ones
+ * `bulk-helper.near`.
+ */
 function isBatchPaymentProposal(proposal: Proposal): boolean {
     if (!("FunctionCall" in proposal.kind)) return false;
-    const functionCall = proposal.kind.FunctionCall;
-
-    // Check if calling bulk payment contract directly (NEAR payments)
-    if (functionCall.receiver_id === BULK_PAYMENT_CONTRACT_ID) {
-        if (
-            functionCall.actions.some(
-                (action) => action.method_name === "approve_list",
-            )
-        ) {
-            return true;
-        }
-    }
-
-    // Check if calling intents contract
-    if (
-        functionCall.actions.some(
-            (action) => action.method_name === "mt_transfer_call",
-        )
-    ) {
-        const mtTransferAction = functionCall.actions.find(
-            (action) => action.method_name === "mt_transfer_call",
-        );
-        if (mtTransferAction) {
-            const args = decodeArgs(mtTransferAction.args);
-            if (args?.receiver_id === BULK_PAYMENT_CONTRACT_ID) {
-                return true;
-            }
-        }
-    }
-
-    // Check if calling ft contract
-    if (
-        functionCall.actions.some(
-            (action) => action.method_name === "ft_transfer_call",
-        )
-    ) {
-        const ftTransferAction = functionCall.actions.find(
-            (action) => action.method_name === "ft_transfer_call",
-        );
-        if (ftTransferAction) {
-            const args = decodeArgs(ftTransferAction.args);
-            if (args?.receiver_id === BULK_PAYMENT_CONTRACT_ID) {
-                return true;
-            }
-        }
-    }
-
-    return false;
+    return getBulkPaymentTarget(proposal.kind.FunctionCall) !== null;
 }
 
 function processFTTransferProposal(
@@ -129,7 +86,7 @@ function processFTTransferProposal(
     }
     const args = decodeArgs(action.args);
     if (!args) return undefined;
-    if (args.receiver_id === BULK_PAYMENT_CONTRACT_ID) {
+    if (getBulkPaymentTarget(functionCall)) {
         return "Batch Payment Request" as const;
     }
     return "Payment Request" as const;
@@ -159,8 +116,7 @@ function processMTTransferProposal(
             action.method_name === "mt_transfer_call",
     );
     if (transfer) {
-        const args = decodeArgs(transfer?.args as string);
-        if (args?.receiver_id === BULK_PAYMENT_CONTRACT_ID) {
+        if (getBulkPaymentTarget(functionCall)) {
             return "Batch Payment Request" as const;
         }
         if (proposalAction === "payment-transfer") {

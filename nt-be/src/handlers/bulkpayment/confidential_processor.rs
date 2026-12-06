@@ -6,7 +6,9 @@
 //!
 //! 0. `pending` → once the header intent is `submitted` to 1Click, link the
 //!    on-chain `proposal_id` and move to `activating`.
-//! 1. `activating` → call sub `activate(proposal_id)` (0.5 NEAR deposit).
+//! 1. `activating` → call sub `activate(proposal_id)` with the deposit the
+//!    sub's `activate_required_deposit` view asks for (~0.75 NEAR at 500
+//!    hashes; refunded down to the actual storage cost).
 //!    Move to `signing`.
 //! 2. `signing` → view sub `get_activation`. If the activation is `Ready`
 //!    and there are still `Pending` entries, call `ping`. If `Done` with
@@ -16,10 +18,8 @@
 //!    recipient intent to 1Click in parallel and mark the bulk row
 //!    `completed`.
 //!
-//! Why retries matter: a `ping` dispatches signs until its gas runs low, so
-//! the last signs of a large batch get starved and v1.signer rejects them
-//! ("Provided gas is lower than required"). Each retry handles fewer hashes
-//! with the same gas, so it converges.
+//! Why retries matter: v1.signer can fail individual signs (e.g. MPC
+//! timeouts); `retry_failed` puts them back to `Pending` for the next ping.
 //!
 use std::sync::Arc;
 
@@ -31,11 +31,10 @@ use sqlx::PgPool;
 
 use crate::AppState;
 
-const ACTIVATE_DEPOSIT: NearToken = NearToken::from_millinear(500); // 0.5 NEAR
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
 /// Max concurrent 1Click submit-intent calls when posting a bulk payment's
 /// signed recipient intents. A failed submit marks the recipient `failed`
-/// for good, so don't burst all (up to 200) at once and risk rate limits.
+/// for good, so don't burst all (up to 500) at once and risk rate limits.
 const SUBMIT_CONCURRENCY: usize = 25;
 
 // Strongly-typed mirror of the on-chain contract types. Kept in lockstep
@@ -269,6 +268,16 @@ async fn activate_subaccount(
     sub_id: &AccountId,
     proposal_id: i64,
 ) -> Result<(), String> {
+    // The sub states its worst-case deposit (storage for a full activation)
+    // and refunds the excess once it knows the real hash count.
+    // A failed read errors out; the worker retries on the next tick.
+    let deposit: NearToken = Contract(sub_id.clone())
+        .call_function("activate_required_deposit", ())
+        .read_only()
+        .fetch_from(&state.network)
+        .await
+        .map_err(|e| format!("activate_required_deposit view: {}", e))?
+        .data;
     Contract(sub_id.clone())
         .call_function(
             "activate",
@@ -276,7 +285,7 @@ async fn activate_subaccount(
         )
         .transaction()
         .max_gas()
-        .deposit(ACTIVATE_DEPOSIT)
+        .deposit(deposit)
         .with_signer(state.signer_id.clone(), state.signer.clone())
         .send_to(&state.network)
         .await
@@ -595,7 +604,7 @@ mod tests {
     use super::*;
 
     const DAO: &str = "bulk.sputnik-dao.near";
-    const SUB: &str = "bulk.bulkpayment.near";
+    const SUB: &str = "bulk.bulk-helper.near";
 
     async fn seed_header(pool: &PgPool, hash: &str, status: &str, proposal_id: Option<i64>) {
         sqlx::query(
