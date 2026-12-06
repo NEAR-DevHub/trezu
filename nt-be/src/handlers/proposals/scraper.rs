@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -633,6 +634,24 @@ pub struct BulkPayment {
 /// bulk-payment contract enforces in `validate_list_id`.
 pub fn is_valid_list_id(list_id: &str) -> bool {
     list_id.len() == 64 && list_id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The deprecated bulk-payment factory. Proposals made before the move to
+/// `bulk-helper.near` funded lists on it.
+pub const DEPRECATED_BULK_PAYMENT_CONTRACT_ID: &str = "bulkpayment.near";
+
+pub const UNKNOWN_BULK_CONTRACT: &str = "Unknown bulk payment contract";
+
+/// Whether `contract_id` is a bulk-payment contract Trezu trusts: the
+/// configured `BULK_PAYMENT_CONTRACT_ID` or the deprecated factory. Any other
+/// contract could serve a made-up list while keeping the funds, so calls to
+/// it are not treated as bulk payments and its lists are never read.
+pub fn is_known_bulk_contract(contract_id: &str) -> bool {
+    static CONFIGURED: LazyLock<String> = LazyLock::new(|| {
+        std::env::var("BULK_PAYMENT_CONTRACT_ID")
+            .unwrap_or_else(|_| crate::utils::env::DEFAULT_BULK_PAYMENT_CONTRACT_ID.to_string())
+    });
+    contract_id == CONFIGURED.as_str() || contract_id == DEPRECATED_BULK_PAYMENT_CONTRACT_ID
 }
 
 /// Payment status in a batch payment list
@@ -1330,9 +1349,9 @@ impl BulkPayment {
     ///   (token lists): the contract is the transfer's `receiver_id`.
     ///
     /// The list id must be well-formed (64 hex chars, as the contract
-    /// requires), which keeps unrelated transfer_calls out. The contract is
-    /// taken from the proposal, never from configuration, so proposals made
-    /// against a previous bulk-payment contract still resolve to it.
+    /// requires) and the contract a known one (see
+    /// [`is_known_bulk_contract`]); proposals made against the deprecated
+    /// factory still resolve to it.
     pub fn from_function_call(function_call: &serde_json::Value) -> Option<Self> {
         let actions = function_call
             .get("actions")
@@ -1359,7 +1378,7 @@ impl BulkPayment {
 
         if method_name == "approve_list" {
             let batch_id = json_args.get("list_id").and_then(|v| v.as_str())?;
-            if !is_valid_list_id(batch_id) {
+            if !is_valid_list_id(batch_id) || !is_known_bulk_contract(fc_receiver) {
                 return None;
             }
             Some(BulkPayment {
@@ -1379,11 +1398,11 @@ impl BulkPayment {
             if !is_valid_list_id(batch_id) {
                 return None;
             }
-            let contract_id = json_args
-                .get("receiver_id")
-                .and_then(|v| v.as_str())?
-                .parse()
-                .ok()?;
+            let contract_id = json_args.get("receiver_id").and_then(|v| v.as_str())?;
+            if !is_known_bulk_contract(contract_id) {
+                return None;
+            }
+            let contract_id = contract_id.parse().ok()?;
             Some(BulkPayment {
                 token_id: fc_receiver.to_string(),
                 total_amount: json_args
@@ -1512,6 +1531,27 @@ mod tests {
             "5000",
         );
         assert!(BulkPayment::from_proposal(&bad_list).is_none());
+    }
+
+    /// A contract outside the allowlist could serve a made-up list and keep
+    /// the funds, so a call funding it is shown as a plain payment to it.
+    #[test]
+    fn bulk_shape_on_unknown_contract_is_not_bulk() {
+        let ft = fc_proposal(
+            "usdc.near",
+            "ft_transfer_call",
+            serde_json::json!({ "receiver_id": "evil.near", "amount": "7", "msg": LIST_ID }),
+            "1",
+        );
+        assert!(BulkPayment::from_proposal(&ft).is_none());
+
+        let near = fc_proposal(
+            "evil.near",
+            "approve_list",
+            serde_json::json!({ "list_id": LIST_ID }),
+            "5000",
+        );
+        assert!(BulkPayment::from_proposal(&near).is_none());
     }
 
     #[test]

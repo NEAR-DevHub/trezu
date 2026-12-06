@@ -22,7 +22,9 @@ use serde::de::DeserializeOwned;
 use crate::{
     AppState,
     handlers::{
-        proposals::scraper::{fetch_batch_payment_list, fetch_proposal, is_valid_list_id},
+        proposals::scraper::{
+            fetch_batch_payment_list, fetch_proposal, is_known_bulk_contract, is_valid_list_id,
+        },
         relay::parse::ProposalKind,
     },
     utils::contract_read_error::ContractReadError,
@@ -228,15 +230,16 @@ fn classify_kind(kind: &serde_json::Value, treasury_id: &AccountId) -> Classifie
                     });
                 }
             }
-            // `ft_transfer_call` on a token contract. Funding a bulk list
-            // (`msg` is a list id) → register that bulk contract + every NEAR
-            // recipient; otherwise → register the call's receiver.
+            // `ft_transfer_call` on a token contract. Funding a list on a
+            // known bulk contract → register it + every NEAR recipient;
+            // otherwise → register the call's receiver.
             "ft_transfer_call" => {
                 let Some(args) = decode_args::<FtTransferCallArgs>(&action.args) else {
                     continue;
                 };
                 let token_id = func_call.receiver_id.clone();
-                if is_valid_list_id(&args.msg) {
+                if is_valid_list_id(&args.msg) && is_known_bulk_contract(args.receiver_id.as_str())
+                {
                     classified.push_bulk(args.receiver_id, token_id, args.msg);
                 } else {
                     classified.direct.insert(Registration {
@@ -251,7 +254,9 @@ fn classify_kind(kind: &serde_json::Value, treasury_id: &AccountId) -> Classifie
                 let Some(args) = decode_args::<MtTransferCallArgs>(&action.args) else {
                     continue;
                 };
-                if !is_valid_list_id(&args.msg) {
+                if !is_valid_list_id(&args.msg)
+                    || !is_known_bulk_contract(args.receiver_id.as_str())
+                {
                     continue;
                 }
                 let Some(contract) = extract_intents_contract(&args.token_id) else {
@@ -446,12 +451,10 @@ mod tests {
         assert_eq!(out.bulk_lists[0].list_id, LIST_9);
     }
 
-    /// A bulk payment is recognised by its shape, not by a configured
-    /// contract id: one funding a list on another bulk contract (e.g. the
-    /// deprecated `bulkpayment.near` factory) registers and expands from
-    /// that contract.
+    /// A list funded on the deprecated `bulkpayment.near` factory registers
+    /// and expands from that contract.
     #[test]
-    fn ft_transfer_call_bulk_on_any_contract_uses_that_contract() {
+    fn ft_transfer_call_bulk_on_deprecated_contract_uses_that_contract() {
         let kind = function_call_kind(
             "usdc.near",
             vec![fc_action(
@@ -463,6 +466,22 @@ mod tests {
         assert_eq!(out.direct, regs(&[("bulkpayment.near", "usdc.near")]));
         assert_eq!(out.bulk_lists.len(), 1);
         assert_eq!(out.bulk_lists[0].contract, acc("bulkpayment.near"));
+    }
+
+    /// An unknown contract could serve a made-up list, so its "list" is never
+    /// expanded into sponsor-paid registrations; only the receiver is.
+    #[test]
+    fn bulk_shape_on_unknown_contract_registers_only_the_receiver() {
+        let kind = function_call_kind(
+            "usdc.near",
+            vec![fc_action(
+                "ft_transfer_call",
+                json!({ "receiver_id": "evil.near", "amount": "5", "msg": LIST_7 }),
+            )],
+        );
+        let out = classify_kind(&kind, &treasury());
+        assert_eq!(out.direct, regs(&[("evil.near", "usdc.near")]));
+        assert!(out.bulk_lists.is_empty());
     }
 
     #[test]

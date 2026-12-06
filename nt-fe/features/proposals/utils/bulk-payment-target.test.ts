@@ -110,4 +110,20 @@ describe("not a bulk payment", () => {
         });
         expect(getBulkPaymentTarget(functionCall(p))).toBeNull();
     });
+
+    it("bulk shape on an unknown contract is a plain payment", () => {
+        const ft = fcProposal("usdc.near", "ft_transfer_call", {
+            receiver_id: "evil.near",
+            amount: "7",
+            msg: LIST_ID,
+        });
+        expect(getBulkPaymentTarget(functionCall(ft))).toBeNull();
+        expect(getProposalUIKind(ft)).toBe("Payment Request");
+
+        const near = fcProposal("evil.near", "approve_list", {
+            list_id: LIST_ID,
+        });
+        expect(getBulkPaymentTarget(functionCall(near))).toBeNull();
+        expect(getProposalUIKind(near)).not.toBe("Batch Payment Request");
+    });
 });

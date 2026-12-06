@@ -1,5 +1,21 @@
+import { BULK_PAYMENT_CONTRACT_ID } from "@/lib/bulk-payment-api";
 import type { FunctionCallAction } from "@/lib/proposals-api";
 import { decodeArgs } from "@/lib/utils";
+
+/** The deprecated bulk-payment factory; older proposals funded lists on it. */
+const DEPRECATED_BULK_PAYMENT_CONTRACT_ID = "bulkpayment.near";
+
+/**
+ * Bulk-payment contracts we trust (mirrors `is_known_bulk_contract` in
+ * nt-be). Any other contract could serve a made-up list while keeping the
+ * funds, so a call to it is shown as a plain payment to that contract.
+ */
+function isKnownBulkContract(contractId: string): boolean {
+    return (
+        contractId === BULK_PAYMENT_CONTRACT_ID ||
+        contractId === DEPRECATED_BULK_PAYMENT_CONTRACT_ID
+    );
+}
 
 /** A bulk-payment list id: the hex SHA-256 of the list, as the contract requires. */
 const LIST_ID_RE = /^[0-9a-fA-F]{64}$/;
@@ -21,8 +37,8 @@ export interface BulkPaymentTarget {
  * - `ft_transfer_call` / `mt_transfer_call { receiver_id, msg: list_id }`
  *   (token lists): the transfer's `receiver_id`.
  *
- * The contract comes from the proposal, not from configuration, so proposals
- * made against a previous bulk-payment contract keep reading from it.
+ * The contract comes from the proposal, so proposals made against the
+ * deprecated factory keep reading from it; it must be a known contract.
  */
 export function getBulkPaymentTarget(functionCall: {
     receiver_id: string;
@@ -38,13 +54,13 @@ export function getBulkPaymentTarget(functionCall: {
     const args = decodeArgs(action.args);
     if (!args) return null;
 
-    if (action.method_name === "approve_list") {
-        return isBulkListId(args.list_id)
+    const target =
+        action.method_name === "approve_list"
             ? { contractId: functionCall.receiver_id, listId: args.list_id }
-            : null;
-    }
-    if (isBulkListId(args.msg) && typeof args.receiver_id === "string") {
-        return { contractId: args.receiver_id, listId: args.msg };
-    }
-    return null;
+            : { contractId: args.receiver_id, listId: args.msg };
+    return typeof target.contractId === "string" &&
+        isKnownBulkContract(target.contractId) &&
+        isBulkListId(target.listId)
+        ? target
+        : null;
 }

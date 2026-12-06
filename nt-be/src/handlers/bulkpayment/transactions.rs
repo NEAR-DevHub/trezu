@@ -7,7 +7,9 @@ use near_api::NetworkConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::handlers::proposals::scraper::is_valid_list_id;
+use crate::handlers::proposals::scraper::{
+    UNKNOWN_BULK_CONTRACT, is_known_bulk_contract, is_valid_list_id,
+};
 use crate::{
     AppState,
     services::receipt_resolver::resolve_receipt_to_transaction,
@@ -143,8 +145,8 @@ impl ContractPaymentStatus {
 const INVALID_LIST_ID: &str = "Invalid list_id: expected a 64-character hex hash";
 
 /// Which bulk-payment contract holds the list: the one the proposal called.
-/// Defaults to the configured contract (lists created by this app); lists
-/// from proposals against an earlier contract pass it explicitly.
+/// Defaults to the configured contract; lists from proposals against the
+/// deprecated factory pass it explicitly. Unknown contracts are refused.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListContractQuery {
@@ -152,9 +154,18 @@ pub struct ListContractQuery {
 }
 
 impl ListContractQuery {
-    fn resolve(self, state: &AppState) -> near_api::AccountId {
-        self.contract_id
-            .unwrap_or_else(|| state.bulk_payment_contract_id.clone())
+    /// The contract to read `list_id` from, or why the request is refused.
+    fn resolve(self, state: &AppState, list_id: &str) -> Result<near_api::AccountId, &'static str> {
+        if !is_valid_list_id(list_id) {
+            return Err(INVALID_LIST_ID);
+        }
+        let contract_id = self
+            .contract_id
+            .unwrap_or_else(|| state.bulk_payment_contract_id.clone());
+        if !is_known_bulk_contract(contract_id.as_str()) {
+            return Err(UNKNOWN_BULK_CONTRACT);
+        }
+        Ok(contract_id)
     }
 }
 
@@ -165,17 +176,19 @@ pub async fn get_list_status(
     Path(list_id): Path<String>,
     Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<ListStatusResponse>, (StatusCode, Json<ListStatusResponse>)> {
-    let contract_id = contract.resolve(&state);
-    if !is_valid_list_id(&list_id) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ListStatusResponse {
-                success: false,
-                list: None,
-                error: Some(INVALID_LIST_ID.to_string()),
-            }),
-        ));
-    }
+    let contract_id = match contract.resolve(&state, &list_id) {
+        Ok(contract_id) => contract_id,
+        Err(error) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ListStatusResponse {
+                    success: false,
+                    list: None,
+                    error: Some(error.to_string()),
+                }),
+            ));
+        }
+    };
     let cache_key = CacheKey::new("bulk-payment-status")
         .with(&contract_id)
         .with(&list_id)
@@ -235,17 +248,19 @@ pub async fn get_transactions(
     Path(list_id): Path<String>,
     Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<TransactionsResponse>, (StatusCode, Json<TransactionsResponse>)> {
-    let contract_id = contract.resolve(&state);
-    if !is_valid_list_id(&list_id) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(TransactionsResponse {
-                success: false,
-                transactions: None,
-                error: Some(INVALID_LIST_ID.to_string()),
-            }),
-        ));
-    }
+    let contract_id = match contract.resolve(&state, &list_id) {
+        Ok(contract_id) => contract_id,
+        Err(error) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(TransactionsResponse {
+                    success: false,
+                    transactions: None,
+                    error: Some(error.to_string()),
+                }),
+            ));
+        }
+    };
     let cache_key = CacheKey::new("bulk-payment-transactions")
         .with(&contract_id)
         .with(&list_id)
@@ -293,18 +308,20 @@ pub async fn get_transaction_hash(
     Path((list_id, recipient)): Path<(String, String)>,
     Query(contract): Query<ListContractQuery>,
 ) -> Result<Json<TransactionHashResponse>, (StatusCode, Json<TransactionHashResponse>)> {
-    let contract_id = contract.resolve(&state);
-    if !is_valid_list_id(&list_id) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(TransactionHashResponse {
-                success: false,
-                transaction_hash: None,
-                block_height: None,
-                error: Some(INVALID_LIST_ID.to_string()),
-            }),
-        ));
-    }
+    let contract_id = match contract.resolve(&state, &list_id) {
+        Ok(contract_id) => contract_id,
+        Err(error) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(TransactionHashResponse {
+                    success: false,
+                    transaction_hash: None,
+                    block_height: None,
+                    error: Some(error.to_string()),
+                }),
+            ));
+        }
+    };
     // First get the list to find the block height
     let list_cache_key = CacheKey::new("bulk-payment-list")
         .with(&contract_id)
@@ -606,6 +623,28 @@ mod tests {
 
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(body.error.as_deref(), Some(super::INVALID_LIST_ID));
+    }
+
+    /// A contract outside the allowlist is refused before any RPC call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_get_list_status_rejects_unknown_contract() {
+        let state = init_test_state().await;
+
+        let (status, body) = super::get_list_status(
+            State(Arc::new(state)),
+            Path("0".repeat(64)),
+            Query(super::ListContractQuery {
+                contract_id: Some("evil.near".parse().unwrap()),
+            }),
+        )
+        .await
+        .expect_err("unknown contract must fail");
+
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body.error.as_deref(),
+            Some(crate::handlers::proposals::scraper::UNKNOWN_BULK_CONTRACT)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
