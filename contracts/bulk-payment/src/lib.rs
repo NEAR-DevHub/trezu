@@ -162,6 +162,11 @@ fn build_intents_withdraw_args(
     }
 }
 
+/// PoA-bridge tokens (`<chain>-<address>.omft.near`) withdraw to external chains.
+fn is_poa_token(token_contract: &str) -> bool {
+    token_contract.ends_with(".omft.near")
+}
+
 /// Build NEP-141 `ft_transfer` call args; `recipient` is untrusted → serialized.
 fn build_ft_transfer_args(recipient: &str, amount: U128) -> String {
     json!({
@@ -534,6 +539,9 @@ impl BulkPaymentContract {
     /// every row of the batch to `Paid` or `Failed` from the result of its
     /// promise (a failed or refunded payment must not show as paid). The
     /// callback's gas is reserved in the per-payment gas check.
+    /// PoA bridge lists (`nep141:<chain>-<address>.omft.near`) are paid one row per
+    /// call whatever the gas: the bridge only records the first withdrawal of a
+    /// NEAR transaction, so a transaction must carry exactly one.
     ///
     /// # Gas Optimization TODO
     /// Currently, reading the payment list from storage clones the entire Vec<PaymentRecord>,
@@ -581,6 +589,17 @@ impl BulkPaymentContract {
 
         // Reserve gas for final operations (storing list, logging)
         let gas_reserve = Gas::from_tgas(15);
+
+        // The PoA bridge records only the first withdrawal of a NEAR transaction:
+        // with several `ft_withdraw` to a PoA token in one transaction every one
+        // burns the sender's tokens but only the first reaches the destination
+        // chain. A transaction must therefore carry exactly one PoA withdrawal, so
+        // a PoA list is paid one row per `payout_batch` call (the worker calls
+        // again for the rest). This must not depend on the gas the caller attaches.
+        let one_withdrawal_per_call = list
+            .token_id
+            .strip_prefix("nep141:")
+            .is_some_and(is_poa_token);
 
         let mut processed: u64 = 0;
         let mut first_pending_found = false;
@@ -638,7 +657,7 @@ impl BulkPaymentContract {
                         token_contract,
                         &payment.recipient,
                         payment.amount,
-                        is_poa_list,
+                        is_poa_token(token_contract),
                     );
 
                     batch.push(Promise::new("intents.near".parse().unwrap()).function_call(
@@ -679,6 +698,10 @@ impl BulkPaymentContract {
                 batch_indices.push(index as u64);
                 batch_amounts.push(payment.amount);
                 processed += 1;
+
+                if one_withdrawal_per_call {
+                    break;
+                }
             }
         }
 
@@ -2290,6 +2313,36 @@ mod tests {
                 "{token}"
             );
             assert!(matches!(s[1], PaymentStatus::Failed), "{token}");
+=======
+    fn pending_rows(contract: &BulkPaymentContract, list_id: &ListId) -> usize {
+        contract
+            .view_list(list_id.clone())
+            .payments
+            .iter()
+            .filter(|p| matches!(p.status, PaymentStatus::Pending))
+            .count()
+    }
+
+    #[test]
+    fn poa_list_sends_one_withdrawal_per_call_whatever_the_gas() {
+        // Plenty of gas for all 3 rows: it must still stop after the first one.
+        let mut context = get_context(accounts(0));
+        context.prepaid_gas(Gas::from_tgas(1000));
+        testing_env!(context.build());
+        let (mut contract, list_id) = contract_with_approved_list(POA_TOKEN, 3);
+
+        for (call, expected_remaining) in [(1, 2), (2, 1), (3, 0)] {
+            testing_env!(context.build());
+            assert_eq!(contract.payout_batch(list_id.clone()), expected_remaining);
+            assert_eq!(
+                count_calls(b"ft_withdraw"),
+                1,
+                "call {call}: one PoA withdrawal per transaction"
+            );
+            assert_eq!(
+                pending_rows(&contract, &list_id),
+                expected_remaining as usize
+            );
         }
     }
 
@@ -2341,4 +2394,21 @@ mod tests {
         ));
         assert_eq!(contract.retry_failed_payments(list_id), 0);
     }
+
+    fn other_lists_still_send_a_whole_batch_per_call() {
+        for (token, method) in [
+            (INTENTS_NEAR_TOKEN, Some(&b"ft_withdraw"[..])),
+            ("usdt.tether-token.near", Some(&b"ft_transfer"[..])),
+            ("native", None),
+        ] {
+            let mut context = get_context(accounts(0));
+            context.prepaid_gas(Gas::from_tgas(1000));
+            testing_env!(context.build());
+            let (mut contract, list_id) = contract_with_approved_list(token, 3);
+
+            assert_eq!(contract.payout_batch(list_id.clone()), 0, "{token}");
+            if let Some(method) = method {
+                assert_eq!(count_calls(method), 3, "{token}");
+            }
+        }
 }

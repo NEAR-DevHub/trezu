@@ -56,6 +56,11 @@ A row is not marked `Paid` when its payment is sent (native NEAR, NEP-141
 (promise succeeded; for `intents.near`, the full amount was withdrawn) or
 `Failed` (promise failed or the withdrawal was refunded).
 
+PoA bridge lists (`nep141:<chain>-<address>.omft.near`) are paid one row per call,
+regardless of the gas attached. The PoA bridge records only the first withdrawal of
+a NEAR transaction, so several withdrawals in one transaction burn the tokens but
+deliver only the first. Keep calling until it returns 0.
+
 #### `retry_failed_payments(list_id: ListId) -> u64`
 Sets every `Failed` row of an approved list back to `Pending` so `payout_batch`
 sends it again. Returns the number of rows reset. The list must be re-queued for
