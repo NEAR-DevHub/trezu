@@ -7,6 +7,7 @@ use near_api::NetworkConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use crate::handlers::proposals::scraper::is_valid_list_id;
 use crate::{
     AppState,
     services::receipt_resolver::resolve_receipt_to_transaction,
@@ -139,16 +140,12 @@ impl ContractPaymentStatus {
     }
 }
 
-// A list id that isn't a well-formed hash cannot exist on-chain, so reject
-// it before spending an RPC call.
-use crate::handlers::proposals::scraper::is_valid_list_id;
-
 const INVALID_LIST_ID: &str = "Invalid list_id: expected a 64-character hex hash";
 
 /// Which bulk-payment contract holds the list: the one the proposal called.
 /// Defaults to the configured contract (lists created by this app); lists
 /// from proposals against an earlier contract pass it explicitly.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListContractQuery {
     pub contract_id: Option<near_api::AccountId>,

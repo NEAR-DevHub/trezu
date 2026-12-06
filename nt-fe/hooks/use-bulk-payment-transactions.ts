@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import {
     getBulkPaymentListStatus,
-    getBulkPaymentTransactions,
     getBulkPaymentTransactionHash,
+    getBulkPaymentTransactions,
 } from "@/lib/api";
 
 /**
@@ -14,7 +14,7 @@ export function useBulkPaymentListStatus(
     contractId?: string,
 ) {
     return useQuery({
-        queryKey: ["bulkPaymentListStatus", contractId ?? null, listId],
+        queryKey: ["bulkPaymentListStatus", contractId, listId],
         queryFn: () => getBulkPaymentListStatus(listId!, contractId),
         enabled: !!listId,
         staleTime: 1000 * 30, // 30 seconds (status can change as payments process)
@@ -30,7 +30,7 @@ export function useBulkPaymentTransactions(
     contractId?: string,
 ) {
     return useQuery({
-        queryKey: ["bulkPaymentTransactions", contractId ?? null, listId],
+        queryKey: ["bulkPaymentTransactions", contractId, listId],
         queryFn: () => getBulkPaymentTransactions(listId!, contractId),
         enabled: !!listId,
         staleTime: 1000 * 60, // 1 minute (transaction data doesn't change once complete)
@@ -47,12 +47,7 @@ export function useBulkPaymentTransactionHash(
     contractId?: string,
 ) {
     return useQuery({
-        queryKey: [
-            "bulkPaymentTransactionHash",
-            contractId ?? null,
-            listId,
-            recipient,
-        ],
+        queryKey: ["bulkPaymentTransactionHash", contractId, listId, recipient],
         queryFn: () =>
             getBulkPaymentTransactionHash(listId!, recipient!, contractId),
         enabled: !!listId && !!recipient,

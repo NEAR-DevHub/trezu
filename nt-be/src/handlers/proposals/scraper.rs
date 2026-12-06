@@ -1340,12 +1340,9 @@ impl BulkPayment {
             .map(|a| a.as_slice())
             .unwrap_or(&[]);
 
-        // Find action with ft_transfer_call, mt_transfer_call, or approve_list method
-        let action = actions.iter().find(|a| {
-            let method_name = a.get("method_name").and_then(|m| m.as_str()).unwrap_or("");
-            method_name == "ft_transfer_call"
-                || method_name == "mt_transfer_call"
-                || method_name == "approve_list"
+        let (action, method_name) = actions.iter().find_map(|a| {
+            let m = a.get("method_name")?.as_str()?;
+            matches!(m, "approve_list" | "ft_transfer_call" | "mt_transfer_call").then_some((a, m))
         })?;
 
         // Decode args
@@ -1355,10 +1352,6 @@ impl BulkPayment {
             .ok()?;
         let json_args = serde_json::from_slice::<serde_json::Value>(&decoded_bytes).ok()?;
 
-        let method_name = action
-            .get("method_name")
-            .and_then(|m| m.as_str())
-            .unwrap_or("");
         let fc_receiver = function_call
             .get("receiver_id")
             .and_then(|v| v.as_str())

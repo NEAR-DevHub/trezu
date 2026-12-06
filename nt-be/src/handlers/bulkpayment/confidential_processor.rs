@@ -32,9 +32,6 @@ use sqlx::PgPool;
 use crate::AppState;
 
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
-/// `retry_failed` rewrites the whole activation record (up to ~75 KB for
-/// 500 hashes); the contract tests reset all 500 well within this.
-const RETRY_FAILED_GAS: NearGas = NearGas::from_tgas(300);
 /// Max concurrent 1Click submit-intent calls when posting a bulk payment's
 /// signed recipient intents. A failed submit marks the recipient `failed`
 /// for good, so don't burst all (up to 500) at once and risk rate limits.
@@ -439,7 +436,6 @@ async fn retry_failed_on_subaccount(
             json!({ "proposal_id": proposal_id.to_string() }),
         )
         .transaction()
-        .gas(RETRY_FAILED_GAS)
         .with_signer(state.signer_id.clone(), state.signer.clone())
         .send_to(&state.network)
         .await

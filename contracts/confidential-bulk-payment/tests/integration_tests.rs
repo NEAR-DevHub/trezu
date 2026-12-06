@@ -312,13 +312,9 @@ fn burnt_on(res: &ExecutionSuccess, who: &AccountId) -> Vec<u64> {
         .collect()
 }
 
-async fn ping(ctx: &Ctx, proposal_id: u64) -> testresult::TestResult<u32> {
-    ping_with(ctx, proposal_id, None, near_sdk::Gas::from_tgas(300)).await
-}
-
 /// `ping` with 300 TGas; returns (dispatched, max gas burnt by any
 /// `on_sign` it triggered). The first contract receipt is `ping` itself.
-async fn ping_measured(ctx: &Ctx, proposal_id: u64) -> testresult::TestResult<(u32, u64)> {
+async fn ping(ctx: &Ctx, proposal_id: u64) -> testresult::TestResult<(u32, u64)> {
     let res = near_api::Contract(ctx.contract_id.clone())
         .call_function("ping", json!({ "proposal_id": proposal_id.to_string() }))
         .transaction()
@@ -361,32 +357,11 @@ async fn drive_to_done(ctx: &Ctx, proposal_id: u64, n: u64) -> testresult::TestR
             iterations < max_iterations,
             "activation did not reach Done after {max_iterations} pings; last status: {status}"
         );
-        let (dispatched, on_sign) = ping_measured(ctx, proposal_id).await?;
+        let (dispatched, on_sign) = ping(ctx, proposal_id).await?;
         max_on_sign = max_on_sign.max(on_sign);
         println!("  iter {iterations}: status={status} dispatched {dispatched}");
         iterations += 1;
     }
-}
-
-async fn ping_with(
-    ctx: &Ctx,
-    proposal_id: u64,
-    max_signs: Option<u32>,
-    gas: near_sdk::Gas,
-) -> testresult::TestResult<u32> {
-    let mut args = json!({ "proposal_id": proposal_id.to_string() });
-    if let Some(m) = max_signs {
-        args["max_signs"] = json!(m);
-    }
-    let res = near_api::Contract(ctx.contract_id.clone())
-        .call_function("ping", args)
-        .transaction()
-        .gas(gas)
-        .with_signer(ctx.caller(), ctx.signer())
-        .send_to(&ctx.network)
-        .await?
-        .into_result()?;
-    Ok(res.json()?)
 }
 
 async fn activate_with_deposit(
@@ -830,7 +805,7 @@ async fn test_retry_failed_resets_all_500() -> testresult::TestResult {
         .count();
     assert_eq!(failed, n as usize, "expected every sign to fail");
 
-    // Default near-api gas (100 TGas): well under the backend's 300 TGas.
+    // Default near-api gas (100 TGas), as the backend sends it.
     let res = near_api::Contract(ctx.contract_id.clone())
         .call_function(
             "retry_failed",

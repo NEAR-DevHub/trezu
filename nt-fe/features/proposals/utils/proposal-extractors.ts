@@ -44,6 +44,7 @@ import type {
     VestingSchedule,
     VoteData,
 } from "../types/index";
+import { getBulkPaymentTarget } from "./bulk-payment-target";
 import { extractConfidentialBulkDestinationAssetId } from "./confidential-bulk-utils";
 import { getProposalUIKind } from "./proposal-utils";
 
@@ -729,20 +730,12 @@ export function extractBatchPaymentRequestData(
         proposal.description,
     );
 
-    // The list lives on the contract this proposal called, which may be an
-    // earlier bulk-payment contract than the one configured today.
-    const contractId =
-        action.method_name === "approve_list"
-            ? functionCall.receiver_id
-            : typeof args.receiver_id === "string"
-              ? args.receiver_id
-              : undefined;
-
     return {
         tokenId,
         totalAmount,
         batchId,
-        ...(contractId ? { contractId } : {}),
+        // The list lives on the contract this proposal called.
+        contractId: getBulkPaymentTarget(functionCall)?.contractId,
         notes: title ? title : notes,
         ...(destinationAssetId ? { destinationAssetId } : {}),
     };

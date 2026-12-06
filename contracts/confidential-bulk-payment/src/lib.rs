@@ -30,16 +30,11 @@ const V1_SIGNER: &str = "v1.signer";
 const INTENTS: &str = "intents.near";
 
 /// Static gas attached to each `v1.signer.sign`. v1.signer rejects calls with
-/// less than 15 TGas prepaid ("Provided gas is lower than required"). The old
-/// 8 TGas only worked when a ping's unused gas, split across its outgoing
-/// calls, topped each sign up past 15, i.e. for small batches; with 64 signs
-/// per ping every one failed. Unused gas is refunded, so headroom is cheap.
+/// less than 15 TGas prepaid; unused gas is refunded, so headroom is cheap.
 pub const SIGN_GAS: Gas = Gas::from_tgas(20);
-/// `on_sign` reads and rewrites the whole `Activation` record (all hashes and
-/// signatures), so its cost grows with the list: ~75 KB at 500 signed
-/// hashes. With 5 TGas, callbacks ran out of gas around 165 of 500 signed
-/// and left entries stuck in `Signing`. Sized from the measured worst case
-/// (see `test_max_hash_activation_signs_all`).
+/// `on_sign` reads and rewrites the whole `Activation` record, so its cost
+/// grows with the list (~75 KB at 500 signed hashes). Sized from the measured
+/// worst case (see `test_max_hash_activation_signs_all`).
 pub const SIGN_CALLBACK_GAS: Gas = Gas::from_tgas(20);
 /// Per-iteration cost of one `ping` dispatch (promise creation).
 pub const SIGN_RESERVE_GAS: Gas = Gas::from_tgas(5);
@@ -691,9 +686,7 @@ impl Contract {
     /// Reset `SignFailed` entries back to `Pending` so a future `ping` will
     /// retry them. Permissionless. Also moves the activation back to `Ready`
     /// if it was `Done`, so the cursor will advance through retried entries.
-    /// One read and one write of the activation record whatever the number
-    /// of failed entries: resetting all 500 burns ~6 TGas (see
-    /// `test_retry_failed_resets_all_500`).
+    /// Resetting all 500 burns ~6 TGas (see `test_retry_failed_resets_all_500`).
     pub fn retry_failed(&mut self, proposal_id: U64) -> u32 {
         let pid: u64 = proposal_id.into();
         let activation = self

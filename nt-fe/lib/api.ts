@@ -947,7 +947,7 @@ export async function getBatchPayment(
         const url = `${BACKEND_API_BASE}/bulk-payment/get`;
 
         const response = await axios.get<BatchPaymentResponse>(url, {
-            params: { batchId, ...(contractId ? { contractId } : {}) },
+            params: { batchId, contractId },
         });
 
         return response.data;
@@ -1229,7 +1229,7 @@ export async function getBulkPaymentListStatus(
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}`;
         const response = await axios.get<BulkPaymentListStatusResponse>(url, {
-            params: contractId ? { contractId } : undefined,
+            params: { contractId },
         });
         return response.data;
     } catch (error) {
@@ -1254,7 +1254,7 @@ export async function getBulkPaymentTransactions(
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transactions`;
         const response = await axios.get<BulkPaymentTransactionsResponse>(url, {
-            params: contractId ? { contractId } : undefined,
+            params: { contractId },
         });
         return response.data;
     } catch (error) {
@@ -1281,7 +1281,7 @@ export async function getBulkPaymentTransactionHash(
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transaction/${encodeURI(recipient)}`;
         const response = await axios.get<BulkPaymentTransactionHashResponse>(
             url,
-            { params: contractId ? { contractId } : undefined },
+            { params: { contractId } },
         );
         return response.data;
     } catch (error) {

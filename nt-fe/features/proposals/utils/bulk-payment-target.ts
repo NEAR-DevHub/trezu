@@ -4,7 +4,7 @@ import { decodeArgs } from "@/lib/utils";
 /** A bulk-payment list id: the hex SHA-256 of the list, as the contract requires. */
 const LIST_ID_RE = /^[0-9a-fA-F]{64}$/;
 
-export function isBulkListId(value: unknown): value is string {
+function isBulkListId(value: unknown): value is string {
     return typeof value === "string" && LIST_ID_RE.test(value);
 }
 

@@ -248,7 +248,7 @@ export function useBatchPayment(
     contractId?: string,
 ) {
     return useQuery({
-        queryKey: ["batchPayment", contractId ?? null, batchId],
+        queryKey: ["batchPayment", contractId, batchId],
         queryFn: () => getBatchPayment(batchId!, contractId),
         enabled: !!batchId,
         staleTime: 1000 * 60 * 5, // 5 minutes (batch payment data doesn't change frequently once created)
