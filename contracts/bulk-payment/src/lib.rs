@@ -374,15 +374,15 @@ impl BulkPaymentContract {
         let caller = env::predecessor_account_id();
 
         // Determine the effective submitter
-        let submitter = if let Some(ref sid) = submitter_id {
+        let submitter = if let Some(sid) = submitter_id {
             // Only the contract account can submit on behalf of another account
             require!(
                 caller == env::current_account_id(),
                 "Only the contract account can submit on behalf of another account"
             );
-            sid.clone()
+            sid
         } else {
-            caller.clone()
+            caller
         };
 
         // Verify storage credits for the submitter
@@ -1017,7 +1017,7 @@ impl BulkPaymentContract {
 
         let init_args = json!({ "owner_dao": dao_id }).to_string().into_bytes();
 
-        let create = Promise::new(sub.clone())
+        let create = Promise::new(sub)
             .create_account()
             .transfer(attached)
             .use_global_contract(code_hash)
@@ -1125,7 +1125,7 @@ impl MultiTokenReceiver for BulkPaymentContract {
         let list_id: ListId = msg;
 
         require!(
-            BulkPaymentContract::validate_list_id(&list_id),
+            Self::validate_list_id(&list_id),
             "msg must be a valid list_id (64-character hex string)"
         );
 
@@ -2063,7 +2063,6 @@ mod tests {
 
     const POA_TOKEN: &str = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
     const INTENTS_NEAR_TOKEN: &str = "nep141:usdt.tether-token.near";
-    const FT_TOKEN: &str = "usdt.tether-token.near";
 
     /// Contract holding one Approved list with `n` pending rows of 10_000 each.
     fn contract_with_approved_list(token_id: &str, n: usize) -> (BulkPaymentContract, ListId) {
