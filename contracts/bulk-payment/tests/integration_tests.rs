@@ -2,7 +2,8 @@
 // Uses near-sandbox and near-api instead of near-workspaces
 
 use base64::Engine;
-use near_sdk::{AccountId, NearToken, serde_json::json};
+use near_api::AccountId;
+use near_sdk::{NearToken, serde_json::json};
 
 /// Generate a valid list_id (64-character hex string) for testing
 /// Uses a simple deterministic approach: pads the suffix with 'a' characters
@@ -1181,7 +1182,7 @@ async fn test_unauthorized_operations() -> Result<(), Box<dyn std::error::Error>
 ///
 /// This test demonstrates the full workflow for bulk payments to BTC addresses:
 /// 1. Setup DAO treasury with BTC tokens via omft.near and intents.near
-/// 2. Deploy and initialize bulk-payment contract  
+/// 2. Deploy and initialize bulk-payment contract
 /// 3. Create bulk payment request for 100 BTC addresses with random amounts (5,000-14,900 satoshis each)
 /// 4. Test approval with insufficient balance (should fail)
 /// 5. Test approval with correct balance using mt_transfer_call (should succeed)

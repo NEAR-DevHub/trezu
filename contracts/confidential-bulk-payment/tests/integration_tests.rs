@@ -110,7 +110,7 @@ async fn setup() -> testresult::TestResult<Ctx> {
     // so the genesis signer authenticates for all of them.
     for id in [&signer_id, &intents_id, &dao_id, &contract_id] {
         sandbox
-            .create_account(id.clone())
+            .create_account(id.to_string().parse().unwrap())
             .initial_balance(NearToken::from_near(50))
             .send()
             .await?;
