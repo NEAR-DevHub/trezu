@@ -31,7 +31,8 @@ function isVestingProposal(proposal: Proposal): boolean {
 /**
  * Bulk payments are recognized by call shape (approve_list, or a
  * transfer_call funding a list id), on whichever contract they target — old
- * proposals called `bulkpayment.near`, new ones the current factory.
+ * proposals called the deprecated `bulkpayment.near` factory, new ones
+ * `bulk-helper.near`.
  */
 function isBatchPaymentProposal(proposal: Proposal): boolean {
     if (!("FunctionCall" in proposal.kind)) return false;

@@ -211,6 +211,12 @@ impl AppStateBuilder {
         self
     }
 
+    /// Set the bulk payment contract (defaults to `BULK_PAYMENT_CONTRACT_ID`)
+    pub fn bulk_payment_contract_id(mut self, contract_id: AccountId) -> Self {
+        self.bulk_payment_contract_id = Some(contract_id);
+        self
+    }
+
     /// Set the telegram client
     pub fn telegram_client(mut self, telegram_client: TelegramClient) -> Self {
         self.telegram_client = Some(telegram_client);

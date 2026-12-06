@@ -411,14 +411,14 @@ mod tests {
             "usdc.near",
             vec![fc_action(
                 "ft_transfer_call",
-                json!({ "receiver_id": "bulkpayment.near", "amount": "5", "msg": LIST_7 }),
+                json!({ "receiver_id": "bulk-helper.near", "amount": "5", "msg": LIST_7 }),
             )],
         );
         let out = classify_kind(&kind, &treasury());
-        assert_eq!(out.direct, regs(&[("bulkpayment.near", "usdc.near")]));
+        assert_eq!(out.direct, regs(&[("bulk-helper.near", "usdc.near")]));
         assert_eq!(out.bulk_lists.len(), 1);
         assert_eq!(out.bulk_lists[0].token, acc("usdc.near"));
-        assert_eq!(out.bulk_lists[0].contract, acc("bulkpayment.near"));
+        assert_eq!(out.bulk_lists[0].contract, acc("bulk-helper.near"));
         assert_eq!(out.bulk_lists[0].list_id, LIST_7);
     }
 
@@ -429,7 +429,7 @@ mod tests {
             vec![fc_action(
                 "mt_transfer_call",
                 json!({
-                    "receiver_id": "bulkpayment.near",
+                    "receiver_id": "bulk-helper.near",
                     "token_id": "nep141:usdt.tether-token.near",
                     "amount": "5",
                     "msg": LIST_9
@@ -439,7 +439,7 @@ mod tests {
         let out = classify_kind(&kind, &treasury());
         assert_eq!(
             out.direct,
-            regs(&[("bulkpayment.near", "usdt.tether-token.near")])
+            regs(&[("bulk-helper.near", "usdt.tether-token.near")])
         );
         assert_eq!(out.bulk_lists.len(), 1);
         assert_eq!(out.bulk_lists[0].token, acc("usdt.tether-token.near"));
@@ -447,21 +447,22 @@ mod tests {
     }
 
     /// A bulk payment is recognised by its shape, not by a configured
-    /// contract id: one funding a list on another bulk contract (e.g. after
-    /// the factory moved) registers and expands from that contract.
+    /// contract id: one funding a list on another bulk contract (e.g. the
+    /// deprecated `bulkpayment.near` factory) registers and expands from
+    /// that contract.
     #[test]
     fn ft_transfer_call_bulk_on_any_contract_uses_that_contract() {
         let kind = function_call_kind(
             "usdc.near",
             vec![fc_action(
                 "ft_transfer_call",
-                json!({ "receiver_id": "bulk-helper.near", "amount": "5", "msg": LIST_7 }),
+                json!({ "receiver_id": "bulkpayment.near", "amount": "5", "msg": LIST_7 }),
             )],
         );
         let out = classify_kind(&kind, &treasury());
-        assert_eq!(out.direct, regs(&[("bulk-helper.near", "usdc.near")]));
+        assert_eq!(out.direct, regs(&[("bulkpayment.near", "usdc.near")]));
         assert_eq!(out.bulk_lists.len(), 1);
-        assert_eq!(out.bulk_lists[0].contract, acc("bulk-helper.near"));
+        assert_eq!(out.bulk_lists[0].contract, acc("bulkpayment.near"));
     }
 
     #[test]
@@ -490,7 +491,7 @@ mod tests {
 
         // approve_list (NEAR bulk) — no FT registration.
         let kind = function_call_kind(
-            "bulkpayment.near",
+            "bulk-helper.near",
             vec![fc_action("approve_list", json!({ "list_id": LIST_7 }))],
         );
         assert!(classify_kind(&kind, &treasury()).direct.is_empty());

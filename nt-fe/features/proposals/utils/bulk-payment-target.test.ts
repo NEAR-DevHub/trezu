@@ -44,7 +44,8 @@ function functionCall(p: Proposal) {
     return p.kind.FunctionCall;
 }
 
-// Old proposals called bulkpayment.near; new ones the current factory. Both
+// Old proposals called the deprecated bulkpayment.near factory; new ones
+// bulk-helper.near. Both
 // must resolve to the contract the proposal called, whatever is configured.
 describe.each(["bulkpayment.near", "bulk-helper.near"])(
     "bulk payment on %s",
@@ -104,7 +105,7 @@ describe("not a bulk payment", () => {
     });
 
     it("approve_list with a malformed list id", () => {
-        const p = fcProposal("bulkpayment.near", "approve_list", {
+        const p = fcProposal("bulk-helper.near", "approve_list", {
             list_id: "not-a-list",
         });
         expect(getBulkPaymentTarget(functionCall(p))).toBeNull();

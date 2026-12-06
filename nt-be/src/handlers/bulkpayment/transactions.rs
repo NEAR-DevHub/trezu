@@ -519,8 +519,9 @@ mod tests {
     use axum::extract::{Path, Query, State};
     use std::sync::Arc;
 
-    /// These lists live on the original `bulkpayment.near`; pass it
-    /// explicitly, as the frontend does for proposals that called it.
+    /// These lists live on the deprecated `bulkpayment.near` factory (the
+    /// default is now `bulk-helper.near`); pass it explicitly, as the
+    /// frontend does for proposals that called it.
     fn original_contract() -> Query<super::ListContractQuery> {
         Query(super::ListContractQuery {
             contract_id: Some("bulkpayment.near".parse().unwrap()),
@@ -575,7 +576,7 @@ mod tests {
         );
     }
 
-    /// A well-formed id with no list on-chain makes `bulkpayment.near` panic
+    /// A well-formed id with no list on-chain makes the bulk contract panic
     /// with "Payment list not found"; that is the caller's 404, not a 502.
     #[tokio::test(flavor = "multi_thread")]
     async fn test_get_list_status_unknown_list_is_404() {

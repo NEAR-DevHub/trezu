@@ -2,9 +2,11 @@ import { http as axios } from "@/lib/http";
 import { storageDepositAction } from "@/lib/near-proposal-builders";
 import { jsonToBase64 } from "@/lib/utils";
 
-// Bulk Payment Contract Configuration
+// Bulk Payment Contract Configuration. Where new bulk payments are created;
+// the old `bulkpayment.near` factory is deprecated, but proposals that called
+// it are still read from it (see getBulkPaymentTarget).
 export const BULK_PAYMENT_CONTRACT_ID =
-    process.env.NEXT_PUBLIC_BULK_PAYMENT_CONTRACT_ID || "bulkpayment.near";
+    process.env.NEXT_PUBLIC_BULK_PAYMENT_CONTRACT_ID || "bulk-helper.near";
 
 // Backend API base URL
 const BACKEND_API_BASE =

@@ -219,7 +219,7 @@ pub fn is_block_unavailable(message: &str) -> bool {
 fn is_missing_resource_panic(panic_msg: &str) -> bool {
     panic_msg.contains("ERR_NO_PROPOSAL")
         || panic_msg.contains("ERR_NO_BOUNTY")
-        // bulkpayment.near `view_list` / `get_payment_transactions` on an unknown list.
+        // bulk payment contract `view_list` / `get_payment_transactions` on an unknown list.
         || panic_msg.contains("Payment list not found")
 }
 

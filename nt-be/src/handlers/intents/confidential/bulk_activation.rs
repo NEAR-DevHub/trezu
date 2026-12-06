@@ -7,7 +7,7 @@
 //! their real multisig:
 //!
 //! 1. `POST /activation/prepare` — the backend (subsidized) makes sure the
-//!    `<prefix>.bulkpayment.near` subaccount exists and is bootstrapped,
+//!    `<prefix>.bulk-helper.near` subaccount exists and is bootstrapped,
 //!    builds the `v1.signer` `sign` auth proposal, stores the pending auth
 //!    payload as a `confidential_intents` row (`intent_type = 'bulk_auth'`),
 //!    and returns the proposal for the frontend to submit with the user's

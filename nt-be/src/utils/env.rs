@@ -125,8 +125,11 @@ impl Default for EnvVars {
             near_archival_rpc_url: std::env::var("NEAR_ARCHIVAL_RPC_URL")
                 .ok()
                 .filter(|s| !s.is_empty()),
+            // Where new bulk payments are created. The old `bulkpayment.near`
+            // factory is deprecated; proposals that called it are still read
+            // from it (see `BulkPayment::contract_id`).
             bulk_payment_contract_id: std::env::var("BULK_PAYMENT_CONTRACT_ID")
-                .unwrap_or_else(|_| "bulkpayment.near".to_string())
+                .unwrap_or_else(|_| "bulk-helper.near".to_string())
                 .parse()
                 .expect("Invalid BULK_PAYMENT_CONTRACT_ID"),
             bulk_payment_signer: std::env::var("BULK_PAYMENT_SIGNER")

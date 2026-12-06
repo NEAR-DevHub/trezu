@@ -622,8 +622,9 @@ pub struct BulkPayment {
     pub total_amount: String,
     pub batch_id: String,
     /// The bulk-payment contract this proposal called. Bulk payments live on
-    /// whichever contract the proposal targeted (`bulkpayment.near` for old
-    /// proposals, the current factory for new ones), so reads of the list
+    /// whichever contract the proposal targeted (the deprecated
+    /// `bulkpayment.near` factory for old proposals, `bulk-helper.near` for
+    /// new ones), so reads of the list
     /// must go there rather than to the configured contract.
     pub contract_id: AccountId,
 }
@@ -1453,7 +1454,8 @@ mod tests {
 
     /// Bulk payments are recognised by call shape and resolve to the
     /// contract the proposal called, whatever contract is configured: old
-    /// proposals on `bulkpayment.near` and new ones on `bulk-helper.near`.
+    /// proposals on the deprecated `bulkpayment.near` factory and new ones on
+    /// `bulk-helper.near`.
     #[test]
     fn bulk_payment_contract_comes_from_the_proposal() {
         for contract in ["bulkpayment.near", "bulk-helper.near"] {
@@ -1511,7 +1513,7 @@ mod tests {
         assert!(BulkPayment::from_proposal(&swap).is_none());
 
         let bad_list = fc_proposal(
-            "bulkpayment.near",
+            "bulk-helper.near",
             "approve_list",
             serde_json::json!({ "list_id": "not-a-list" }),
             "5000",
@@ -1614,6 +1616,7 @@ mod tests {
     #[tokio::test]
     async fn test_fetch_batch_payment_list_with_solana_recipients() {
         let network = NetworkConfig::mainnet();
+        // Lists from before the move live on the deprecated bulkpayment.near factory.
         let contract_id: AccountId = "bulkpayment.near".parse().unwrap();
         // This batch contains two Solana recipients and was previously unreachable
         // via the API due to the AccountId deserialization bug.

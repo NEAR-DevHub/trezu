@@ -608,7 +608,7 @@ mod tests {
     use super::*;
 
     const DAO: &str = "bulk.sputnik-dao.near";
-    const SUB: &str = "bulk.bulkpayment.near";
+    const SUB: &str = "bulk.bulk-helper.near";
 
     async fn seed_header(pool: &PgPool, hash: &str, status: &str, proposal_id: Option<i64>) {
         sqlx::query(
