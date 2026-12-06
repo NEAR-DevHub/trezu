@@ -17,10 +17,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use near_api::{AccountId, Contract, NearToken, types::tokens::STORAGE_COST_PER_BYTE};
 use serde_json::Value;
 
-use super::{
-    Sponsor,
-    retry::{RetryPolicy, retry},
-};
+use super::retry::{RetryPolicy, retry};
 use crate::{
     AppState,
     handlers::relay::parse::{RelayError, error_response},
@@ -29,6 +26,12 @@ use crate::{
 /// Maximum DAO-contract storage (in bytes) the relayer will compensate for a single
 /// `add_proposal`.
 const MAX_PROPOSAL_STORAGE_BYTES: u128 = 4000;
+/// Extra storage allowance per recipient payload hash of a confidential bulk
+/// proposal: 64 hex chars plus the comma in the description CSV.
+const BULK_HASH_STORAGE_BYTES: u128 = 65;
+/// Most recipient hashes the extra allowance covers: the confidential bulk
+/// contract's `MAX_HASHES_PER_ACTIVATION`.
+const MAX_BULK_HASHES: u128 = 500;
 /// Absolute ceiling on the NEAR the relayer will attach/front per relay.
 const MAX_SPONSORING: NearToken = NearToken::from_millinear(1200);
 /// Treasuries onboarded before this date keep bond-based attached-deposit sponsorship.
@@ -65,29 +68,13 @@ fn cutoff() -> DateTime<Utc> {
 ///
 /// `storage_bytes` is server-derived from the actual proposal; it is clamped to
 /// [`MAX_PROPOSAL_STORAGE_BYTES`] here so the sponsor never fronts more than the cap,
-/// regardless of proposal size.
-pub fn proposal_storage_cost(storage_bytes: u128) -> NearToken {
-    let bounded = storage_bytes.min(MAX_PROPOSAL_STORAGE_BYTES);
+/// regardless of proposal size. Confidential bulk proposals list up to 500
+/// recipient hashes in their description (~33 KB), so the cap grows by
+/// [`BULK_HASH_STORAGE_BYTES`] per listed hash, up to [`MAX_BULK_HASHES`].
+pub fn proposal_storage_cost(storage_bytes: u128, bulk_hashes: usize) -> NearToken {
+    let bulk_allowance = (bulk_hashes as u128).min(MAX_BULK_HASHES) * BULK_HASH_STORAGE_BYTES;
+    let bounded = storage_bytes.min(MAX_PROPOSAL_STORAGE_BYTES + bulk_allowance);
     STORAGE_COST_PER_BYTE.saturating_mul(bounded)
-}
-
-/// NEAR the relayer fronts for a relay, broken down for `paid_near` accounting.
-#[derive(Debug, Clone, Copy)]
-pub struct SpentNear {
-    /// Top-up to the DAO contract for `add_proposal` storage growth.
-    pub proposal_storage: NearToken,
-    /// Attached proposal bond on the relayed `add_proposal`.
-    pub deposits: NearToken,
-    /// Sponsor-paid NEP-141 `storage_deposit` registrations for approving votes.
-    pub registrations: NearToken,
-}
-
-impl SpentNear {
-    pub fn total(&self) -> NearToken {
-        self.proposal_storage
-            .saturating_add(self.deposits)
-            .saturating_add(self.registrations)
-    }
 }
 
 /// Enforce the attached-deposit sponsorship limit for the treasury's tier.
@@ -131,29 +118,6 @@ pub async fn enforce_deposit_limit(
         }
     }
     Ok(())
-}
-
-/// Top up the DAO contract's balance to cover the storage this relay adds (a new
-/// proposal, or the vote entries of `act_proposal`), before the relayed call
-/// executes.
-///
-/// `proposal_storage_cost` is already derived server-side and clamped to the cap by
-/// [`proposal_storage_cost`], so there is no client value to validate here.
-#[tracing::instrument(level = "info", skip_all, fields(treasury_id = %treasury_id))]
-pub async fn top_up_proposal_storage(
-    state: &Arc<AppState>,
-    treasury_id: &AccountId,
-    proposal_storage_cost: NearToken,
-) -> Result<(), RelayError> {
-    Sponsor::from_state(state)
-        .transfer_once(treasury_id, proposal_storage_cost)
-        .await
-        .map_err(|e| {
-            error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to send proposal-storage top-up transaction: {}", e),
-            )
-        })
 }
 
 /// Read the treasury's `proposal_bond` from its on-chain policy (retried).
@@ -207,6 +171,20 @@ mod tests {
     }
 
     #[test]
+    fn proposal_storage_cap_grows_only_with_bulk_hashes() {
+        let bytes = |n: u128| STORAGE_COST_PER_BYTE.saturating_mul(n);
+        assert_eq!(proposal_storage_cost(1_000, 0), bytes(1_000));
+        assert_eq!(proposal_storage_cost(33_062, 0), bytes(4_000), "plain cap");
+        // The failing 500-recipient proposal on staging measured 33,062 bytes.
+        assert_eq!(proposal_storage_cost(33_062, 500), bytes(33_062));
+        assert_eq!(
+            proposal_storage_cost(1_000_000, 10_000),
+            bytes(4_000 + 500 * 65),
+            "allowance stops at 500 hashes"
+        );
+    }
+
+    #[test]
     fn tier_grandfathers_pre_cutoff() {
         assert_eq!(
             SponsorshipTier::for_treasury(at(2026, 3, 31)),
@@ -216,15 +194,5 @@ mod tests {
             SponsorshipTier::for_treasury(at(2026, 4, 1)),
             SponsorshipTier::Standard
         );
-    }
-
-    #[test]
-    fn spent_near_totals_provenance() {
-        let spent = SpentNear {
-            proposal_storage: NearToken::from_yoctonear(5),
-            deposits: NearToken::from_yoctonear(3),
-            registrations: NearToken::from_yoctonear(2),
-        };
-        assert_eq!(spent.total(), NearToken::from_yoctonear(10));
     }
 }

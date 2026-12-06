@@ -418,6 +418,20 @@ export async function getRecentActivity(
     return response.data;
 }
 
+/** One activity row, or null when the treasury has no row with that id. */
+export async function getRecentActivityRow(
+    accountId: string,
+    id: number,
+): Promise<RecentActivity | null> {
+    const response = await axios.get<RecentActivityResponse>(
+        `${BACKEND_API_BASE}/recent-activity`,
+        { params: { accountId, id, limit: 1 }, withCredentials: true },
+    );
+    // Guard: a backend without the `id` filter would answer with its newest
+    // row, which must not be rendered as this receipt.
+    return response.data.data.find((row) => row.id === id) ?? null;
+}
+
 export interface ConfidentialHistoryRefreshStatus {
     accountId: string;
     lastUpdatedAt: string | null;
@@ -933,6 +947,7 @@ export interface BatchPaymentResponse {
  */
 export async function getBatchPayment(
     batchId: string,
+    contractId?: string,
 ): Promise<BatchPaymentResponse | null> {
     if (!batchId) return null;
 
@@ -940,7 +955,7 @@ export async function getBatchPayment(
         const url = `${BACKEND_API_BASE}/bulk-payment/get`;
 
         const response = await axios.get<BatchPaymentResponse>(url, {
-            params: { batchId: batchId },
+            params: { batchId, contractId },
         });
 
         return response.data;
@@ -1219,12 +1234,15 @@ export interface OpenTreasuryResponse {
  */
 export async function getBulkPaymentListStatus(
     listId: string,
+    contractId?: string,
 ): Promise<BulkPaymentListStatusResponse | null> {
     if (!listId) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}`;
-        const response = await axios.get<BulkPaymentListStatusResponse>(url);
+        const response = await axios.get<BulkPaymentListStatusResponse>(url, {
+            params: { contractId },
+        });
         return response.data;
     } catch (error) {
         console.error(
@@ -1241,12 +1259,15 @@ export async function getBulkPaymentListStatus(
  */
 export async function getBulkPaymentTransactions(
     listId: string,
+    contractId?: string,
 ): Promise<BulkPaymentTransactionsResponse | null> {
     if (!listId) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transactions`;
-        const response = await axios.get<BulkPaymentTransactionsResponse>(url);
+        const response = await axios.get<BulkPaymentTransactionsResponse>(url, {
+            params: { contractId },
+        });
         return response.data;
     } catch (error) {
         console.error(
@@ -1264,13 +1285,16 @@ export async function getBulkPaymentTransactions(
 export async function getBulkPaymentTransactionHash(
     listId: string,
     recipient: string,
+    contractId?: string,
 ): Promise<BulkPaymentTransactionHashResponse | null> {
     if (!listId || !recipient) return null;
 
     try {
         const url = `${BACKEND_API_BASE}/bulk-payment/list/${listId}/transaction/${encodeURI(recipient)}`;
-        const response =
-            await axios.get<BulkPaymentTransactionHashResponse>(url);
+        const response = await axios.get<BulkPaymentTransactionHashResponse>(
+            url,
+            { params: { contractId } },
+        );
         return response.data;
     } catch (error) {
         console.error(
@@ -1682,15 +1706,48 @@ export interface RelayDelegateActionResponse {
     txHash: string;
 }
 
+export type RelaySubmissionState =
+    | "pending"
+    | "succeeded"
+    | "failed"
+    | "manual_review";
+
+/** The backend's error body, as embedded in a failed submission's status. */
+export interface RelaySubmissionError {
+    code: string;
+    funds_state: string;
+    retryable: boolean;
+    details?: { tx_hash?: string; reason?: string };
+}
+
+/**
+ * A durable relay submission: the `202` body, the status endpoint and the
+ * `relay_submission_updated` SSE event all carry this shape.
+ */
+export interface RelaySubmissionStatus {
+    submissionId: string;
+    treasuryId: string;
+    state: RelaySubmissionState;
+    txHash?: string;
+    proposalIds?: number[];
+    error?: RelaySubmissionError;
+}
+
+export type RelayDelegateActionResult =
+    | { status: "confirmed"; response: RelayDelegateActionResponse }
+    | { status: "pending"; submission: RelaySubmissionStatus };
+
 export async function relayDelegateAction(
     treasuryId: string,
     signedDelegateAction: string,
     storageBytes: Big,
     proposalType?: string,
     addressBookPayment?: boolean,
-): Promise<RelayDelegateActionResponse> {
+): Promise<RelayDelegateActionResult> {
     const url = `${BACKEND_API_BASE}/relay/delegate-action`;
-    const response = await axios.post<RelayDelegateActionResponse>(
+    const response = await axios.post<
+        RelayDelegateActionResponse | RelaySubmissionStatus
+    >(
         url,
         {
             signedDelegateAction: signedDelegateAction,
@@ -1700,6 +1757,26 @@ export async function relayDelegateAction(
             ...(addressBookPayment ? { addressBookPayment } : {}),
         },
         { withCredentials: true },
+    );
+    if (response.status === 202) {
+        return {
+            status: "pending",
+            submission: response.data as RelaySubmissionStatus,
+        };
+    }
+    return {
+        status: "confirmed",
+        response: response.data as RelayDelegateActionResponse,
+    };
+}
+
+/** Recovery read for a `202` submission; the SSE event is the primary path. */
+export async function getRelaySubmission(
+    submissionId: string,
+): Promise<RelaySubmissionStatus> {
+    const response = await axios.get<RelaySubmissionStatus>(
+        `${BACKEND_API_BASE}/relay/submissions/${encodeURIComponent(submissionId)}`,
+        { withCredentials: true, timeout: 10_000 },
     );
     return response.data;
 }

@@ -7,16 +7,17 @@
 //! their real multisig:
 //!
 //! 1. `POST /activation/prepare` — the backend (subsidized) makes sure the
-//!    `<prefix>.bulkpayment.near` subaccount exists and is bootstrapped,
+//!    `<prefix>.bulk-helper.near` subaccount exists and is bootstrapped,
 //!    builds the `v1.signer` `sign` auth proposal, stores the pending auth
 //!    payload as a `confidential_intents` row (`intent_type = 'bulk_auth'`),
 //!    and returns the proposal for the frontend to submit with the user's
 //!    wallet.
 //! 2. The DAO members approve the proposal — the one round of multisig
 //!    approvals. The final approving vote executes the `v1.signer.sign`
-//!    call, and the vote relay (`try_auto_submit_intent`) extracts the MPC
-//!    signature, authenticates the subaccount with 1Click, and stores the
-//!    JWT in `monitored_accounts.bulk_payment_*`.
+//!    call. The relay worker stamps the execution on the intent, and the
+//!    submit queue reads the MPC signature from chain, authenticates the
+//!    subaccount with 1Click, and stores the JWT in
+//!    `monitored_accounts.bulk_payment_*`.
 //! 3. `GET /activation` — status polling for the UI.
 
 use axum::{
@@ -30,7 +31,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use crate::handlers::intents::confidential::prepare_auth::build_bulk_payment_auth_proposal;
-use crate::handlers::relay::confidential::compute_nep413_hash;
+use crate::handlers::intents::confidential::submitter::compute_nep413_hash;
 use crate::handlers::treasury::confidential_setup::{
     derive_bulk_subaccount_id, ensure_bulk_subaccount,
 };
@@ -162,6 +163,11 @@ async fn activation_proposal_pending(
 }
 
 /// GET /api/confidential-intents/bulk-payment/activation?daoId=…
+#[tracing::instrument(
+    level = "info",
+    skip_all,
+    fields(dao_id = %query.dao_id, user = %auth_user.account_id)
+)]
 pub async fn get_bulk_activation_status(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
@@ -252,6 +258,11 @@ pub struct PrepareActivationResponse {
 ///
 /// Idempotent: re-preparing supersedes any previous pending attempt (its
 /// proposal would authenticate a stale payload and is ignored on approval).
+#[tracing::instrument(
+    level = "info",
+    skip_all,
+    fields(dao_id = %request.dao_id, user = %auth_user.account_id)
+)]
 pub async fn prepare_bulk_activation(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
@@ -281,7 +292,7 @@ pub async fn prepare_bulk_activation(
     })?;
 
     // 3. Supersede any previous pending attempt, then store this one for the
-    //    vote relay to complete after the multisig approves.
+    //    submit queue to complete after the multisig approves.
     let mut tx = state.db_pool.begin().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

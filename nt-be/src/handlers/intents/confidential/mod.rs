@@ -19,6 +19,8 @@ pub mod history_refresh;
 pub mod prepare_auth;
 pub mod proposal_signals;
 pub mod reusable_deposit;
+pub mod stuck_watch;
+pub mod submitter;
 pub mod types;
 
 pub use bronze::store::{link_intent_to_history_event, recover_unsubmitted_intent_from_history};
@@ -166,6 +168,7 @@ async fn refresh_jwt_inner(
 /// Load-refresh-persist cycle for one credential scope, entirely through the
 /// credential store. The refresh token is never rotated by 1Click's refresh
 /// endpoint, so the re-encrypted bundle keeps the stored one.
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %account_id, scope = ?scope))]
 async fn refresh_scoped_jwt(
     state: &AppState,
     account_id: &str,

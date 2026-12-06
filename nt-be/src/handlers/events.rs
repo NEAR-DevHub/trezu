@@ -10,7 +10,7 @@ use near_api::AccountId;
 use serde::Deserialize;
 use tokio::sync::broadcast;
 
-use crate::{AppEvent, AppState, auth::OptionalAuthUser};
+use crate::{AppState, auth::OptionalAuthUser};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +18,7 @@ pub struct AppEventsQuery {
     pub account_id: AccountId,
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %query.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn app_events(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -36,7 +37,7 @@ pub async fn app_events(
                     match serde_json::to_string(&event) {
                         Ok(payload) => {
                             yield Ok(Event::default()
-                                .event(AppEvent::TREASURY_PROJECTION_UPDATED)
+                                .event(event.event_type)
                                 .data(payload));
                         }
                         Err(e) => {

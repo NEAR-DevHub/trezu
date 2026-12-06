@@ -46,6 +46,7 @@ pub use crate::handlers::public_history::charts::models::{
 /// Chart API - returns balance snapshots at intervals
 ///
 /// Response format: { "token_id": [...], "lastSyncedAt": "..." }
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_balance_chart(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -105,6 +106,7 @@ pub struct ExportRequest {
 /// Excludes SNAPSHOT and NOT_REGISTERED records
 /// Validates date range based on user's plan limits
 /// Creates export history record and decrements credits
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, format = %params.format, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn export_balance(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -290,6 +292,7 @@ fn build_export_query(
         min_amount: None,
         max_amount: None,
         tx_hash: None,
+        id: None,
         from_accounts: None,
         from_accounts_not: None,
         to_accounts: None,
@@ -959,6 +962,7 @@ pub struct ExportHistoryResponse {
 }
 
 /// Get export history for an account
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_export_history(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -1137,6 +1141,7 @@ pub struct RecentActivityQuery {
     pub token_symbol: Option<String>,
     pub token_symbol_not: Option<String>,
     pub tx_hash: Option<String>,
+    pub id: Option<i64>,
     #[serde(rename = "from", default, deserialize_with = "comma_separated")]
     pub from_account: Option<Vec<String>>,
     #[serde(rename = "fromNot", default, deserialize_with = "comma_separated")]
@@ -1252,6 +1257,7 @@ fn narrower_start_bound(
     }
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_recent_activity(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -1292,13 +1298,15 @@ pub async fn get_recent_activity(
 
     // Calculate date cutoff for plan limits
     // Subtract 1 day to include the boundary (more lenient)
+    // A row lookup (receipts) is not history browsing, so the plan window
+    // does not apply.
     let history_months = plan_config.limits.history_lookup_months;
-    let date_cutoff = Some(
+    let date_cutoff = params.id.is_none().then(|| {
         Utc::now()
             .checked_sub_months(Months::new(history_months as u32))
             .unwrap_or(Utc::now())
-            - chrono::Duration::days(1),
-    );
+            - chrono::Duration::days(1)
+    });
 
     // Parse user-provided date range filters
     let start_date = params.start_date.as_deref();
@@ -1380,6 +1388,7 @@ pub async fn get_recent_activity(
         min_amount: None,
         max_amount: None,
         tx_hash: params.tx_hash.clone(),
+        id: params.id,
         from_accounts: params.from_account.clone(),
         from_accounts_not: params.from_account_not.clone(),
         to_accounts: params.to_account.clone(),
@@ -1427,6 +1436,7 @@ pub async fn get_recent_activity(
         min_amount: None,
         max_amount: None,
         tx_hash: params.tx_hash.clone(),
+        id: params.id,
         from_accounts: params.from_account.clone(),
         from_accounts_not: params.from_account_not.clone(),
         to_accounts: params.to_account.clone(),
@@ -1631,6 +1641,7 @@ async fn fetch_activity_account_options(
     builder.build_query_scalar::<String>().fetch_all(pool).await
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_recent_activity_senders(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,
@@ -1661,6 +1672,7 @@ pub async fn get_recent_activity_senders(
     Ok(Json(RecentActivitySendersResponse { options }))
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = user.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_recent_activity_recipients(
     State(state): State<Arc<AppState>>,
     user: OptionalAuthUser,

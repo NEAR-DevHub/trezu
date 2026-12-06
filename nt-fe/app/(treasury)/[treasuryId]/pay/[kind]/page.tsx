@@ -16,15 +16,15 @@ import { PageCard } from "@/components/card";
 import Logo from "@/components/icons/logo";
 import { PageComponentLayout } from "@/components/page-component-layout";
 import { Skeleton } from "@/components/ui/skeleton";
+import { WarningMessage } from "@/components/warning-message";
 import { NEAR_COM_NETWORK_ID } from "@/constants/network-ids";
 import { NEAR_COM_ICON } from "@/constants/token";
 import { ActivityStatusPill } from "@/features/activity/components/activity-status-pill";
 import type { ActivityStatus } from "@/features/activity/utils/history-utils";
 import { useTokenCatalog } from "@/hooks/use-bridge-tokens";
-import { useConfidentialBridgeAddress } from "@/hooks/use-confidential-bridge-address";
 import { useDepositTracker } from "@/hooks/use-deposit-tracker";
 import { useTreasury } from "@/hooks/use-treasury";
-import type { TrackedDeposit } from "@/lib/bridge-api";
+import { useTreasuryDepositAddress } from "@/hooks/use-treasury-deposit-address";
 import {
     buildNearComSendHref,
     NEAR_COM_SEND_INTERNAL_NETWORK,
@@ -46,6 +46,7 @@ import { DepositTrackerPanel } from "../../dashboard/components/deposit/deposit-
 import {
     resolveBridgeChainId,
     resolveBridgeQuoteAssetId,
+    resolveDirectDepositAddress,
     resolvePayWithTrezuNextStep,
     resolveSendTokenMeta,
 } from "../../dashboard/components/deposit/deposit-transfer-resolve";
@@ -91,27 +92,17 @@ export default function PaySharePage() {
     const [pickerOpen, setPickerOpen] = useState(false);
 
     const kind = parsePayShareKind(params.kind);
-    const shareId = searchParams.get("id") || "";
-    const tokenId = searchParams.get("token") || "";
-    const networkFromUrl = searchParams.get("network") || "";
+    const networkId = searchParams.get("network") || "";
     const shouldOpenPicker = searchParams.get(CHOOSE_PAYER_QUERY) === "1";
     const confidentialOrigin: ConfidentialOrigin =
         searchParams.get("source") === "nearcom" ? "nearcom" : "trezu";
 
-    // Confidential wallet share links carry the treasury's reusable quote
-    // address as `id` plus token + network; the chain address is re-derived
-    // for the treasury. Links without a network predate the reusable address
-    // and are no longer servable.
-    const isConfidentialWalletShare = kind === "public" && isConfidential;
-    const isReusableConfidentialShare =
-        isConfidentialWalletShare && !!networkFromUrl;
-    const isPublicTreasuryShare = kind === "public" && !isConfidential;
-
-    const networkId = networkFromUrl;
+    const isPublicShare = kind === "public";
+    const isConfidentialWalletShare = isPublicShare && isConfidential;
+    const isPublicTreasuryShare = isPublicShare && !isConfidential;
 
     const isShareIncomplete =
-        !kind ||
-        (kind === "public" && (!shareId || (!isLoading && !networkFromUrl)));
+        !kind || (isPublicShare && !isLoading && !networkId);
 
     const setConfidentialOrigin = useCallback(
         (origin: ConfidentialOrigin) => {
@@ -136,44 +127,65 @@ export default function PaySharePage() {
     const recipientDaoId = treasuryId || "";
     const treasuryDisplayName = config?.name || recipientDaoId;
 
-    const { data: bridgeAssets = [] } = useTokenCatalog({
-        enabled: kind === "public",
-        kind: "deposit",
-    });
+    const { data: bridgeAssets = [], isFetched: isCatalogFetched } =
+        useTokenCatalog({
+            enabled: isPublicShare,
+            kind: "deposit",
+        });
+
+    const catalogNetwork = useMemo(
+        () =>
+            bridgeAssets
+                .flatMap((asset) => asset.networks)
+                .find((network) => network.id === networkId),
+        [bridgeAssets, networkId],
+    );
 
     const bridgeChainId = useMemo(() => {
         if (!networkId) return null;
         return resolveBridgeChainId(bridgeAssets, networkId) || networkId;
     }, [bridgeAssets, networkId]);
-    // Reusable links name the asset by catalog id in `token`; the backend
-    // wants the routing id the modal used, which the network row carries.
-    const reusableTokenId = useMemo(
-        () => resolveBridgeQuoteAssetId(bridgeAssets, networkFromUrl),
-        [bridgeAssets, networkFromUrl],
+
+    // The backend wants the routing id the modal used, which the catalog row
+    // for `network` carries.
+    const quoteTokenId = useMemo(
+        () => resolveBridgeQuoteAssetId(bridgeAssets, networkId),
+        [bridgeAssets, networkId],
     );
+
+    // The address is always derived for the treasury in the path, never
+    // taken from the link, so a crafted link cannot redirect payments.
+    const canResolveAddress =
+        isPublicShare && !!treasuryId && !isLoading && isCatalogFetched;
+    const directAddress = canResolveAddress
+        ? resolveDirectDepositAddress({
+              treasuryId,
+              isConfidential,
+              networkId,
+              chainId: catalogNetwork?.chainId,
+          })
+        : null;
+    const needsBridgeAddress =
+        canResolveAddress && !directAddress && !!catalogNetwork;
 
     const {
         address: bridgeAddress,
         memo: bridgeMemo,
-        hasFetched: bridgeQueryFetched,
-    } = useConfidentialBridgeAddress({
-        enabled:
-            isReusableConfidentialShare && !!bridgeChainId && !!reusableTokenId,
+        quoteDepositAddress,
+        hasFetched: hasFetchedBridge,
+    } = useTreasuryDepositAddress({
+        enabled: needsBridgeAddress,
         bridgeChainId,
         treasuryId,
-        tokenId: reusableTokenId,
+        tokenId: quoteTokenId,
     });
-
-    // Settled when the chain or token is missing, or the query finished.
-    const hasFetchedBridge =
-        !bridgeChainId || !reusableTokenId || bridgeQueryFetched;
 
     const sendTokenMeta = useMemo(
         () =>
-            kind === "public"
-                ? resolveSendTokenMeta(bridgeAssets, tokenId, networkId)
+            isPublicShare
+                ? resolveSendTokenMeta(bridgeAssets, networkId)
                 : null,
-        [kind, bridgeAssets, tokenId, networkId],
+        [isPublicShare, bridgeAssets, networkId],
     );
 
     // Live deposit progress for the payer, scoped to the treasury's quote
@@ -181,27 +193,29 @@ export default function PaySharePage() {
     const [pageShownAtMs] = useState(() => Date.now());
     const { deposits: visibleDeposits } = useDepositTracker({
         enabled:
-            kind === "public" &&
+            isPublicShare &&
             !isLoading &&
-            (isConfidentialWalletShare ? !!shareId : !!bridgeChainId),
+            (isConfidentialWalletShare
+                ? !!quoteDepositAddress
+                : !!bridgeChainId),
         accountId: treasuryId,
         chain: isPublicTreasuryShare ? bridgeChainId : null,
-        quoteDepositAddress: isConfidentialWalletShare ? shareId : null,
+        quoteDepositAddress: isConfidentialWalletShare
+            ? quoteDepositAddress
+            : null,
         shownAtMs: pageShownAtMs,
         inFlightLookbackMs: TRACKER_IN_FLIGHT_LOOKBACK_MS,
     });
     const hasTrackedDeposits = visibleDeposits.length > 0;
 
     const isStatusLoading =
-        kind === "public" &&
-        (isLoading || (isReusableConfidentialShare && !hasFetchedBridge));
+        isPublicShare &&
+        (!canResolveAddress || (needsBridgeAddress && !hasFetchedBridge));
 
     const depositAddress =
         kind === "confidential"
             ? withNearComAddressPrefix(recipientDaoId)
-            : isConfidentialWalletShare
-              ? bridgeAddress || ""
-              : shareId;
+            : (directAddress ?? bridgeAddress ?? "");
 
     const minDepositDisplay = useMemo(
         () =>
@@ -218,12 +232,10 @@ export default function PaySharePage() {
 
     const receiveCard = useMemo(() => {
         if (isConfidentialShare) return buildInternalReceiveCopy(t);
-        if (!isReusableConfidentialShare && !isPublicTreasuryShare) {
-            return null;
-        }
+        if (!depositAddress) return null;
         const network = sendTokenMeta?.networkName || networkId;
         return buildExternalReceiveCopy(t, {
-            symbol: sendTokenMeta?.symbol || tokenId,
+            symbol: sendTokenMeta?.symbol ?? "",
             network,
             locale,
             minCopy: resolveMinDepositCopy({
@@ -232,20 +244,19 @@ export default function PaySharePage() {
                 priceUsd: null,
                 minDepositDisplay,
                 // Direct deposits land on the treasury account: no 1Click floor.
-                usdFloor: !(isPublicTreasuryShare && shareId === treasuryId),
+                usdFloor: !directAddress,
             }),
             centerIcon: sendTokenMeta?.chainIcons?.icon
                 ? { icon: sendTokenMeta.chainIcons.icon, name: network }
                 : null,
+            // Synthetic rows (`other:near`) take any token: no catalog asset.
+            anyToken: !sendTokenMeta,
         });
     }, [
         isConfidentialShare,
-        isReusableConfidentialShare,
-        isPublicTreasuryShare,
-        shareId,
-        treasuryId,
+        depositAddress,
+        directAddress,
         sendTokenMeta,
-        tokenId,
         networkId,
         minDepositDisplay,
         locale,
@@ -500,7 +511,6 @@ export default function PaySharePage() {
                                         : "confidential"
                                 }
                                 sendTokenMeta={sendTokenMeta}
-                                tokenId={tokenId}
                                 networkId={networkId}
                                 treasuryDisplayName={treasuryDisplayName}
                                 treasuryLogo={config?.metadata?.flagLogo}
@@ -522,7 +532,12 @@ export default function PaySharePage() {
                                     qrLabel={receiveCard.qrLabel}
                                     notices={receiveCard.notices}
                                 />
-                            ) : null}
+                            ) : (
+                                <WarningMessage
+                                    variant="banner"
+                                    message={t("errors.addressUnavailable")}
+                                />
+                            )}
                             {hasTrackedDeposits ? (
                                 <DepositTrackerPanel
                                     deposits={visibleDeposits}

@@ -3,34 +3,36 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchDepositAddress } from "@/lib/bridge-api";
 
-export type ConfidentialBridgeAddressState = {
+export type TreasuryDepositAddressState = {
     address: string | null;
     memo: string | null;
+    quoteDepositAddress: string | null;
     hasFetched: boolean;
 };
 
-const IDLE: ConfidentialBridgeAddressState = {
+const IDLE: TreasuryDepositAddressState = {
     address: null,
     memo: null,
+    quoteDepositAddress: null,
     hasFetched: false,
 };
 
 /**
- * Resolve the chain funding address of a confidential treasury's reusable
- * deposit set for `tokenId` on `bridgeChainId`. The backend serves the
- * cached set, which needs no quote and no membership.
+ * Resolve the chain funding address of a treasury's reusable deposit set for
+ * `tokenId` on `bridgeChainId`. The backend serves the cached set, which
+ * needs no quote and no membership.
  */
-export function useConfidentialBridgeAddress(options: {
+export function useTreasuryDepositAddress(options: {
     enabled: boolean;
     bridgeChainId: string | null | undefined;
     treasuryId: string | null | undefined;
     tokenId: string | null | undefined;
-}): ConfidentialBridgeAddressState {
+}): TreasuryDepositAddressState {
     const { enabled, bridgeChainId, treasuryId, tokenId } = options;
 
     const query = useQuery({
         queryKey: [
-            "confidential-bridge-deposit-address",
+            "treasury-deposit-address",
             treasuryId,
             bridgeChainId,
             tokenId,
@@ -44,6 +46,7 @@ export function useConfidentialBridgeAddress(options: {
             return {
                 address: result?.address ?? null,
                 memo: result?.memo ?? null,
+                quoteDepositAddress: result?.quoteDepositAddress ?? null,
             };
         },
         enabled: enabled && !!treasuryId && !!bridgeChainId,
@@ -62,6 +65,7 @@ export function useConfidentialBridgeAddress(options: {
     return {
         address: query.data?.address ?? null,
         memo: query.data?.memo ?? null,
+        quoteDepositAddress: query.data?.quoteDepositAddress ?? null,
         hasFetched: true,
     };
 }

@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Which user-facing error this is. The frontend owns the copy; a code it does
 /// not know falls back to `UNEXPECTED`.
@@ -31,10 +31,13 @@ pub enum FundsState {
 }
 
 /// Why a landed transaction failed on-chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TxFailureReason {
     InsufficientBalance,
+    /// An account can't cover the storage its new on-chain state needs
+    /// (e.g. a DAO storing a large proposal).
+    InsufficientStorage,
     RequestExpired,
     RequestNotActive,
     AlreadyVoted,
@@ -63,9 +66,10 @@ impl TxFailureReason {
             "ERR_ACCOUNT_NOT_REGISTERED",
         ]) {
             Self::RecipientNotRegistered
+        } else if has(&["LackBalanceForState"]) {
+            Self::InsufficientStorage
         } else if has(&[
             "NotEnoughBalance",
-            "LackBalanceForState",
             "Exceeded the account balance",
             "not enough balance",
             "doesn't have enough balance",
@@ -192,6 +196,12 @@ impl ApiError {
         }
     }
 
+    /// The inner `{code, funds_state, retryable, details}` object, for callers
+    /// that embed an error in another payload.
+    pub fn body(&self) -> serde_json::Value {
+        serde_json::to_value(self.envelope().error).unwrap_or_default()
+    }
+
     /// Whether this failure should alert (→ Sentry) rather than only be logged.
     /// Caller-caused rejections and on-chain failures the user can act on never
     /// alert; an unexplained on-chain failure does.
@@ -277,7 +287,7 @@ mod tests {
             ),
             (
                 "ActionError { kind: LackBalanceForState { account_id: .. } }",
-                TxFailureReason::InsufficientBalance,
+                TxFailureReason::InsufficientStorage,
             ),
             (
                 // A DAO approving a transfer larger than its balance.

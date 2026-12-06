@@ -4,7 +4,11 @@
 //! Walks `confidential_bulk_payments` rows and pushes each through the
 //! state machine:
 //!
-//! 1. `activating` → call sub `activate(proposal_id)` (0.5 NEAR deposit).
+//! 0. `pending` → once the header intent is `submitted` to 1Click, link the
+//!    on-chain `proposal_id` and move to `activating`.
+//! 1. `activating` → call sub `activate(proposal_id)` with the deposit the
+//!    sub's `activate_required_deposit` view asks for (~0.75 NEAR at 500
+//!    hashes; refunded down to the actual storage cost).
 //!    Move to `signing`.
 //! 2. `signing` → view sub `get_activation`. If the activation is `Ready`
 //!    and there are still `Pending` entries, call `ping`. If `Done` with
@@ -14,21 +18,24 @@
 //!    recipient intent to 1Click in parallel and mark the bulk row
 //!    `completed`.
 //!
-//! Why retries matter: a `ping` dispatches signs until its gas runs low, so
-//! the last signs of a large batch get starved and v1.signer rejects them
-//! ("Provided gas is lower than required"). Each retry handles fewer hashes
-//! with the same gas, so it converges.
+//! Why retries matter: v1.signer can fail individual signs (e.g. MPC
+//! timeouts); `retry_failed` puts them back to `Pending` for the next ping.
 //!
 use std::sync::Arc;
 
+use futures::StreamExt;
 use near_api::{AccountId, Contract, NearGas, NearToken, types::json::Base64VecU8};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgPool;
 
 use crate::AppState;
 
-const ACTIVATE_DEPOSIT: NearToken = NearToken::from_millinear(500); // 0.5 NEAR
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
+/// Max concurrent 1Click submit-intent calls when posting a bulk payment's
+/// signed recipient intents. A failed submit marks the recipient `failed`
+/// for good, so don't burst all (up to 500) at once and risk rate limits.
+const SUBMIT_CONCURRENCY: usize = 25;
 
 // Strongly-typed mirror of the on-chain contract types. Kept in lockstep
 // with `contracts/confidential-bulk-payment/src/lib.rs`. Duplicating them
@@ -115,9 +122,55 @@ async fn fetch_activation(
         .map_err(|e| format!("get_activation: {}", e))
 }
 
+/// A bulk row armed from its header, once that reached 1Click.
+#[derive(sqlx::FromRow)]
+struct ArmedBulkPayment {
+    id: i32,
+    dao_id: String,
+    proposal_id: i64,
+}
+
+/// Link `pending` bulk rows whose header intent is `submitted` and carries
+/// the on-chain proposal id, and hand them to the state machine.
+async fn arm_from_submitted_headers(pool: &PgPool) -> Result<Vec<ArmedBulkPayment>, sqlx::Error> {
+    sqlx::query_as::<_, ArmedBulkPayment>(
+        r#"
+        UPDATE confidential_bulk_payments b
+        SET proposal_id = ci.proposal_id,
+            status = 'activating',
+            updated_at = NOW()
+        FROM confidential_intents ci
+        WHERE b.status = 'pending'
+          AND ci.dao_id = b.dao_id
+          AND ci.payload_hash = b.header_payload_hash
+          AND ci.status = 'submitted'
+          AND ci.proposal_id IS NOT NULL
+        RETURNING b.id, b.dao_id, b.proposal_id
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
 /// Drive every confidential bulk-payment row currently in `activating` or
 /// `signing`. Called once per worker tick.
 pub async fn process_confidential_bulk_payments(state: &Arc<AppState>) {
+    match arm_from_submitted_headers(&state.db_pool).await {
+        Ok(armed) => {
+            for row in &armed {
+                tracing::info!(
+                    "Armed bulk-payment #{} for {} from its submitted header (bulk id {})",
+                    row.proposal_id,
+                    row.dao_id,
+                    row.id
+                );
+            }
+        }
+        Err(e) => {
+            tracing::error!("Failed to arm bulk-payments from submitted headers: {}", e);
+        }
+    }
+
     let rows = match sqlx::query!(
         r#"
         SELECT id, dao_id, bulk_account_id, header_payload_hash,
@@ -205,11 +258,26 @@ pub async fn process_confidential_bulk_payments(state: &Arc<AppState>) {
     }
 }
 
+#[tracing::instrument(
+    level = "info",
+    skip_all,
+    fields(sub_id = %sub_id, proposal_id = proposal_id)
+)]
 async fn activate_subaccount(
     state: &Arc<AppState>,
     sub_id: &AccountId,
     proposal_id: i64,
 ) -> Result<(), String> {
+    // The sub states its worst-case deposit (storage for a full activation)
+    // and refunds the excess once it knows the real hash count.
+    // A failed read errors out; the worker retries on the next tick.
+    let deposit: NearToken = Contract(sub_id.clone())
+        .call_function("activate_required_deposit", ())
+        .read_only()
+        .fetch_from(&state.network)
+        .await
+        .map_err(|e| format!("activate_required_deposit view: {}", e))?
+        .data;
     Contract(sub_id.clone())
         .call_function(
             "activate",
@@ -217,7 +285,7 @@ async fn activate_subaccount(
         )
         .transaction()
         .max_gas()
-        .deposit(ACTIVATE_DEPOSIT)
+        .deposit(deposit)
         .with_signer(state.signer_id.clone(), state.signer.clone())
         .send_to(&state.network)
         .await
@@ -228,6 +296,17 @@ async fn activate_subaccount(
     Ok(())
 }
 
+#[tracing::instrument(
+    level = "info",
+    skip_all,
+    fields(
+        bulk_id = bulk_id,
+        dao_id = %dao_id,
+        sub_id = %sub_id,
+        proposal_id = proposal_id,
+        recipients = recipient_hashes.len()
+    )
+)]
 async fn drive_signing(
     state: &Arc<AppState>,
     bulk_id: i32,
@@ -284,10 +363,13 @@ async fn drive_signing(
     }
 
     // Done — only now do we submit recipient intents to 1Click.
-    let public_key =
-        crate::handlers::relay::confidential::fetch_mpc_public_key(state, sub_id.as_ref(), "")
-            .await
-            .map_err(|(c, m)| format!("sub pubkey ({}): {}", c, m))?;
+    let public_key = crate::handlers::intents::confidential::submitter::fetch_mpc_public_key(
+        state,
+        sub_id.as_ref(),
+        "",
+    )
+    .await
+    .map_err(|(c, m)| format!("sub pubkey ({}): {}", c, m))?;
 
     submit_done_activation(
         state,
@@ -417,8 +499,8 @@ async fn submit_done_activation(
         })
         .collect();
 
-    // Submit in parallel.
-    let mut futures = Vec::with_capacity(pending.len());
+    // Submit concurrently, bounded by SUBMIT_CONCURRENCY.
+    let mut submits = Vec::with_capacity(pending.len());
     for row in &pending {
         let hash = row.payload_hash.clone();
         let intent_payload = row.intent_payload.clone();
@@ -445,10 +527,10 @@ async fn submit_done_activation(
         let state = state.clone();
         let public_key = public_key.to_string();
         let sub_id = sub_id.to_string();
-        futures.push(async move {
-            let res = crate::handlers::relay::confidential::submit_intent_to_oneclick(
+        submits.push(async move {
+            let res = crate::handlers::intents::confidential::submitter::submit_intent_to_oneclick(
                 &state,
-                crate::handlers::relay::confidential::IntentSubmitKind::Shield,
+                crate::handlers::intents::confidential::submitter::IntentSubmitKind::Shield,
                 &intent_payload,
                 &public_key,
                 &sig.0,
@@ -458,7 +540,10 @@ async fn submit_done_activation(
         });
     }
 
-    let results = futures::future::join_all(futures).await;
+    let results: Vec<_> = futures::stream::iter(submits)
+        .buffer_unordered(SUBMIT_CONCURRENCY)
+        .collect()
+        .await;
     for (sub_id, hash, res) in results {
         match res {
             Ok(body) => {
@@ -489,7 +574,7 @@ async fn submit_done_activation(
     }
 
     // Pull the next 1Click history poll forward so the submitted intents enter
-    // the await-settlement fast tier (mirrors relay/confidential.rs submits).
+    // the await-settlement fast tier (mirrors intents/confidential/submitter.rs submits).
     // Before the completed update: if that update fails, the retry cycle finds
     // no pending recipients and never reaches this point again.
     if let Err(e) =
@@ -512,4 +597,91 @@ async fn submit_done_activation(
 
     tracing::info!("Bulk-payment {} for {} fully submitted", bulk_id, dao_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAO: &str = "bulk.sputnik-dao.near";
+    const SUB: &str = "bulk.bulk-helper.near";
+
+    async fn seed_header(pool: &PgPool, hash: &str, status: &str, proposal_id: Option<i64>) {
+        sqlx::query(
+            r#"
+            INSERT INTO confidential_intents (
+                dao_id, payload_hash, intent_payload, intent_type, status, proposal_id
+            )
+            VALUES ($1, $2, '{}'::jsonb, 'shield', $3, $4)
+            "#,
+        )
+        .bind(DAO)
+        .bind(hash)
+        .bind(status)
+        .bind(proposal_id)
+        .execute(pool)
+        .await
+        .expect("seed header");
+    }
+
+    async fn seed_bulk(pool: &PgPool, header_hash: &str) -> i32 {
+        sqlx::query_scalar::<_, i32>(
+            r#"
+            INSERT INTO confidential_bulk_payments (
+                dao_id, bulk_account_id, header_payload_hash, recipient_payload_hashes, status
+            )
+            VALUES ($1, $2, $3, ARRAY['r1', 'r2'], 'pending')
+            RETURNING id
+            "#,
+        )
+        .bind(DAO)
+        .bind(SUB)
+        .bind(header_hash)
+        .fetch_one(pool)
+        .await
+        .expect("seed bulk")
+    }
+
+    async fn bulk_state(pool: &PgPool, id: i32) -> (String, Option<i64>) {
+        sqlx::query_as::<_, (String, Option<i64>)>(
+            "SELECT status, proposal_id FROM confidential_bulk_payments WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("bulk row")
+    }
+
+    #[sqlx::test]
+    async fn arms_pending_rows_whose_header_reached_oneclick(pool: PgPool) {
+        seed_header(&pool, "submitted-header", "submitted", Some(56)).await;
+        seed_header(&pool, "unvoted-header", "pending", None).await;
+        seed_header(&pool, "executed-unsubmitted-header", "pending", Some(57)).await;
+        let armed_id = seed_bulk(&pool, "submitted-header").await;
+        let unvoted_id = seed_bulk(&pool, "unvoted-header").await;
+        let unsubmitted_id = seed_bulk(&pool, "executed-unsubmitted-header").await;
+
+        let armed = arm_from_submitted_headers(&pool).await.expect("arm");
+        assert_eq!(armed.len(), 1);
+        assert_eq!(
+            (armed[0].id, armed[0].dao_id.as_str(), armed[0].proposal_id),
+            (armed_id, DAO, 56)
+        );
+        assert_eq!(
+            bulk_state(&pool, armed_id).await,
+            ("activating".to_string(), Some(56))
+        );
+        assert_eq!(
+            bulk_state(&pool, unvoted_id).await,
+            ("pending".to_string(), None)
+        );
+        assert_eq!(
+            bulk_state(&pool, unsubmitted_id).await,
+            ("pending".to_string(), None),
+            "the header must reach 1Click before the sub is activated"
+        );
+
+        let again = arm_from_submitted_headers(&pool).await.expect("arm again");
+        assert!(again.is_empty(), "arming is one-shot per row");
+    }
 }

@@ -5,21 +5,15 @@ import type { ConfidentialOrigin } from "./deposit-types";
 export type PayShareKind = "public" | "confidential";
 
 /**
- * Standalone pay share page query shape.
- *
- * Confidential wallet address: `id` is the treasury's reusable quote address
- * plus token/network; the chain address is re-derived for the treasury.
- * Public treasury: `id` is the bridge address plus token/network for display.
+ * Standalone pay share page query shape. `network` is a catalog network id,
+ * which names one asset on one chain. The deposit address is never in the
+ * link: the page derives it for the treasury in the path.
  * Confidential internal address: dao from path; `source` selects Trezu vs near.com copy.
  */
 export type PayShareQuery =
     | {
           kind: "public";
-          /** Quote deposit address (confidential) or bridge address (public treasury). */
-          id: string;
-          /** Required for public treasuries (no status API). */
-          token?: string;
-          network?: string;
+          network: string;
       }
     | {
           kind: "confidential";
@@ -33,9 +27,7 @@ export function buildPaySharePath(
     const params = new URLSearchParams();
 
     if (query.kind === "public") {
-        params.set("id", query.id);
-        if (query.token) params.set("token", query.token);
-        if (query.network) params.set("network", query.network);
+        params.set("network", query.network);
     } else {
         params.set("source", query.source);
     }

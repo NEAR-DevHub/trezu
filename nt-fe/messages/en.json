@@ -47,6 +47,7 @@
         "generateReceipt": "Generate PDF Receipt",
         "generatedOn": "Generated on {date}",
         "receiptTitle": "Receipt #{proposalId} · Paid on <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Receipt #{proposalId} · Received on <datePart>{date}</datePart>",
         "createYourTreasury": "Run your own treasury",
         "createYourTreasuryDescription": "No deposit, no setup fees. Create a treasury in seconds.",
         "sender": "Sender",
@@ -725,7 +726,7 @@
             "received": "Received",
             "priceDifference": "Price Difference",
             "priceDifferenceTooltip": "Show how the USD value you receive compares to the USD value you send.",
-            "slippageTolerance": "Slippage Tolerance",
+            "slippageTolerance": "Allowed Price Deviation",
             "estimatedTime": "Estimated Time",
             "seconds": "{count} seconds",
             "description": "Description",
@@ -785,12 +786,12 @@
             "send": "Send",
             "receive": "Receive",
             "rate": "Rate",
-            "priceSlippageLimit": "Price Slippage Limit",
-            "slippageTooltip": "This is the slippage limit defined for this request. If the market rate changes beyond this threshold during execution, the request will automatically fail.",
+            "priceSlippageLimit": "Price Deviation Limit",
+            "slippageTooltip": "This is the price deviation limit defined for this request. If the market rate changes beyond this threshold during execution, the request will automatically fail.",
             "estimatedTimeTooltip": "Estimated time for the swap to be executed after the deposit transaction is confirmed.",
             "minReceive": "Min. Receive",
             "minimumReceived": "Minimum Received",
-            "minReceiveTooltip": "This is the minimum amount you'll receive from this exchange, based on the slippage limit set for the request.",
+            "minReceiveTooltip": "This is the minimum amount you'll receive from this exchange, based on the price deviation limit set for the request.",
             "depositAddress": "Deposit Address",
             "depositAddressTooltip": "The 1Click deposit address where tokens will be sent for the cross-chain swap execution.",
             "quoteSignature": "Quote Signature",
@@ -1594,7 +1595,7 @@
         "heading": "Exchange",
         "sell": "Sell",
         "receive": "Receive",
-        "slippageTolerance": "Slippage Tolerance",
+        "slippageTolerance": "Allowed Price Deviation",
         "disabled": {
             "differentTokens": "Tokens must be different",
             "enterAmount": "Enter an amount to exchange"
@@ -1610,7 +1611,7 @@
             "estimatedTimeTooltip": "Approximate time to complete the exchange.",
             "instant": "Instant",
             "minimumReceived": "Minimum Received",
-            "minimumReceivedTooltip": "This is the minimum amount you'll receive from this exchange, based on the slippage limit set for the request.",
+            "minimumReceivedTooltip": "This is the minimum amount you'll receive from this exchange, based on the price deviation limit set for the request.",
             "depositAddress": "Deposit Address",
             "depositAddressCopied": "Deposit address copied",
             "quoteExpires": "Quote Expires",
@@ -2268,11 +2269,11 @@
     },
     "exchangeSettings": {
         "title": "Exchange Settings",
-        "slippageTolerance": "Slippage Tolerance",
+        "slippageTolerance": "Allowed Price Deviation",
         "custom": "Custom",
         "customPlaceholder": "ex: 2%",
-        "slippageRange": "Slippage must be between 0.01% and 100%",
-        "enterSlippage": "Please enter a slippage tolerance",
+        "slippageRange": "Price deviation must be between 0.01% and 100%",
+        "enterSlippage": "Please enter an allowed price deviation",
         "slippageHelp": "If the price changes by more than this percentage, the transaction will be cancelled to protect your funds.",
         "save": "Save"
     },
@@ -2398,7 +2399,7 @@
     "pageTours": {
         "paymentsBulk": "Create multiple payments in one flow",
         "paymentsPending": "Check payments waiting for approval",
-        "exchangeSettings": "Set the maximum price change (slippage) you'll accept on a swap.",
+        "exchangeSettings": "Set the maximum price deviation you'll accept on a swap.",
         "membersPending": "See member-related requests waiting for approval",
         "guestSaveIntro": "You are a guest of this treasury. You can only view the data.",
         "guestSaveAction": "You can save this guest treasury to your treasuries list.",
@@ -2447,7 +2448,9 @@
         "viewRequest": "View Request",
         "proposalRemoved": "Your proposal has been removed",
         "voteSubmitted": "Your vote has been submitted",
-        "votesSubmitted": "Your votes have been submitted"
+        "votesSubmitted": "Your votes have been submitted",
+        "confirmingTransaction": "Confirming your transaction…",
+        "confirmingTransactionBody": "The network is slow right now. You can keep working; we'll update this as soon as it's confirmed."
     },
     "tokenInput": {
         "max": "MAX",
@@ -2668,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Your request to join is pending",
             "description": "You can view this treasury now. When a member approves you, you'll be able to create requests, vote, or manage funds based on your role."
+        },
+        "onboardAgent": {
+            "title": "Onboard your agent",
+            "description": "Get your agent set up with Trezu.",
+            "close": "Close",
+            "copyPrompt": "Copy prompt for agent",
+            "copying": "Preparing prompt…",
+            "copiedTitle": "Prompt copied",
+            "copiedDescription": "Paste it into your agent.",
+            "hiddenTitle": "Card hidden",
+            "hiddenDescription": "Copy the prompt any time from your account menu.",
+            "inviteFailed": "Couldn't create the invite for your agent. Please try again."
         },
         "infoBox": {
             "title": "Get more from Trezu",
@@ -3008,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "The treasury doesn't have enough balance for this payment.",
+            "INSUFFICIENT_STORAGE": "The treasury doesn't have enough NEAR to store this request on-chain. Add a little NEAR to the treasury and try again.",
             "REQUEST_EXPIRED": "This request expired before it was approved.",
             "REQUEST_NOT_ACTIVE": "This request is no longer open for voting.",
             "ALREADY_VOTED": "You've already voted on this request.",

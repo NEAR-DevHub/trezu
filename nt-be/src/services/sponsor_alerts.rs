@@ -107,6 +107,7 @@ pub(crate) fn format_low_balance_message(
     )
 }
 
+#[tracing::instrument(level = "debug", skip_all, fields(account_id = %account_id))]
 pub async fn fetch_liquid_balance(
     state: &AppState,
     account_id: &AccountId,
@@ -248,7 +249,7 @@ mod tests {
     fn accounts_to_watch_includes_signer_and_bulk_payment() {
         let accounts = accounts_to_watch(
             &account("sponsor.trezu.near"),
-            &account("bulkpayment.near"),
+            &account("bulk-helper.near"),
             false,
         );
         assert_eq!(
@@ -260,7 +261,7 @@ mod tests {
                 },
                 WatchedAccount {
                     label: "Bulk payment",
-                    account_id: account("bulkpayment.near"),
+                    account_id: account("bulk-helper.near"),
                 },
             ]
         );
@@ -278,7 +279,7 @@ mod tests {
     fn accounts_to_watch_adds_passkey_accounts_on_mainnet() {
         let accounts = accounts_to_watch(
             &account("sponsor.trezu.near"),
-            &account("bulkpayment.near"),
+            &account("bulk-helper.near"),
             true,
         );
         let ids: Vec<&str> = accounts.iter().map(|a| a.account_id.as_str()).collect();

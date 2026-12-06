@@ -1,6 +1,15 @@
 import { getNetworkDisplayName } from "@/components/token-display";
+import {
+    NEAR_COM_DIRECT_NETWORK_ID,
+    NEAR_NETWORK_ID,
+} from "@/constants/network-ids";
 import type { BridgeAsset } from "@/hooks/use-bridge-tokens";
 import type { ChainIcons, Treasury } from "@/lib/api";
+import { withNearComAddressPrefix } from "@/lib/nearcom-address";
+import {
+    isInternalNetworkId,
+    OTHER_NEAR_NETWORK_ID,
+} from "./deposit-asset-catalog";
 
 export type SendTokenMeta = {
     /** Bridge asset id (e.g. "usdc") for payments `?token=`. */
@@ -18,43 +27,28 @@ export type SendTokenMeta = {
     decimals: number;
 };
 
-/** Resolve display metadata for a public transfer link from bridge tokens. */
+/** Display metadata for a pay link: a catalog network id names one asset on one chain. */
 export function resolveSendTokenMeta(
     bridgeAssets: BridgeAsset[],
-    tokenId: string,
     networkId: string,
 ): SendTokenMeta | null {
-    if (!tokenId && !networkId) return null;
-
-    const asset =
-        bridgeAssets.find((item) => item.id === tokenId) ??
-        bridgeAssets.find((item) =>
-            item.networks.some((network) => network.id === networkId),
-        );
-    if (!asset) return null;
-
-    // Require an explicit network match — never fall back to networks[0].
-    const networkMatch = asset.networks.find(
-        (network) =>
-            network.id === networkId ||
-            network.name === networkId ||
-            getNetworkDisplayName(network.name) === networkId,
-    );
-    if (!networkMatch) return null;
-
-    const symbol = networkMatch.symbol || asset.name || tokenId;
-
-    return {
-        assetId: asset.id,
-        networkId: networkMatch.id,
-        symbol,
-        networkName: getNetworkDisplayName(networkMatch.name),
-        bridgeNetworkName: networkMatch.name,
-        icon: asset.icon || symbol?.charAt(0)?.toUpperCase() || "?",
-        chainIcons: networkMatch.chainIcons ?? undefined,
-        minDepositAmount: networkMatch.minDepositAmount,
-        decimals: networkMatch.decimals ?? 0,
-    };
+    for (const asset of bridgeAssets) {
+        const network = asset.networks.find((item) => item.id === networkId);
+        if (!network) continue;
+        const symbol = network.symbol || asset.name;
+        return {
+            assetId: asset.id,
+            networkId: network.id,
+            symbol,
+            networkName: getNetworkDisplayName(network.name),
+            bridgeNetworkName: network.name,
+            icon: asset.icon || symbol.charAt(0).toUpperCase() || "?",
+            chainIcons: network.chainIcons ?? undefined,
+            minDepositAmount: network.minDepositAmount,
+            decimals: network.decimals ?? 0,
+        };
+    }
+    return null;
 }
 
 /** Bridge RPC chain id for an intents asset / network id from status. */
@@ -86,6 +80,36 @@ export function resolveBridgeQuoteAssetId(
         if (network) return network.quoteAssetId || network.id;
     }
     return networkId;
+}
+
+/**
+ * The treasury's own account when `networkId` deposits straight into it;
+ * null when the address comes from the treasury's bridge deposit set.
+ */
+export function resolveDirectDepositAddress({
+    treasuryId,
+    isConfidential,
+    networkId,
+    chainId,
+}: {
+    treasuryId: string;
+    isConfidential: boolean;
+    networkId: string;
+    chainId: string | undefined;
+}): string | null {
+    if (isInternalNetworkId(networkId)) {
+        return withNearComAddressPrefix(treasuryId);
+    }
+    if (networkId === NEAR_COM_DIRECT_NETWORK_ID) return treasuryId;
+    // Confidential treasuries take every chain, NEAR included, through intents.
+    if (
+        !isConfidential &&
+        (networkId === OTHER_NEAR_NETWORK_ID ||
+            chainId?.toLowerCase().includes(NEAR_NETWORK_ID))
+    ) {
+        return treasuryId;
+    }
+    return null;
 }
 
 export type PayWithTrezuNextStep =

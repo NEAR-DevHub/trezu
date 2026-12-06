@@ -36,7 +36,10 @@ import {
 import { useTokenCatalog } from "@/hooks/use-bridge-tokens";
 import { useDepositTracker } from "@/hooks/use-deposit-tracker";
 import { useTreasury } from "@/hooks/use-treasury";
-import { usePopularAssetsByActivity } from "@/hooks/use-treasury-queries";
+import {
+    usePopularAssetsByActivity,
+    useToken,
+} from "@/hooks/use-treasury-queries";
 import {
     isTokenOrNetworkScopedWarning,
     useScopedSlotWarning,
@@ -45,7 +48,6 @@ import { trackEvent } from "@/lib/analytics";
 import Big from "@/lib/big";
 import { fetchDepositAddress } from "@/lib/bridge-api";
 import { getNetworkDisplayCaseClass } from "@/lib/intents-network";
-import { withNearComAddressPrefix } from "@/lib/nearcom-address";
 import { cn } from "@/lib/utils";
 import { useNear } from "@/stores/near-store";
 import {
@@ -67,6 +69,7 @@ import {
     resolveMinDepositCopy,
 } from "./deposit/deposit-receive-copy";
 import { DepositTrackerPanel } from "./deposit/deposit-tracker-panel";
+import { resolveDirectDepositAddress } from "./deposit/deposit-transfer-resolve";
 import { buildPaySharePath } from "./deposit/deposit-transfer-url";
 import type {
     DepositInfo,
@@ -577,45 +580,19 @@ export function DepositModal({
 
             const requestId = ++latestAddressRequestRef.current;
 
-            // Internal network: the treasury's own nearcom: address.
-            if (isInternalNetworkId(selectedNetwork.id)) {
-                if (requestId !== latestAddressRequestRef.current) return null;
+            const directAddress = resolveDirectDepositAddress({
+                treasuryId,
+                isConfidential,
+                networkId: selectedNetwork.id,
+                chainId: selectedNetwork.chainId ?? selectedNetwork.id,
+            });
+            if (directAddress) {
                 return {
-                    address: withNearComAddressPrefix(treasuryId),
+                    address: directAddress,
                     memo: null,
                     minDepositAmount: null,
                     quoteDepositAddress: null,
                 };
-            }
-
-            if (selectedNetwork.id === NEAR_COM_DIRECT_NETWORK_ID) {
-                if (requestId !== latestAddressRequestRef.current) return null;
-                return {
-                    address: treasuryId,
-                    memo: null,
-                    minDepositAmount: null,
-                    quoteDepositAddress: null,
-                };
-            }
-
-            // All NEAR networks deposit directly to treasury account ID
-            // (except confidential treasuries which always go through intents)
-            if (!isConfidential) {
-                const nearNetwork = (
-                    selectedNetwork.chainId ?? selectedNetwork.id
-                )
-                    .toLowerCase()
-                    .includes(NEAR_NETWORK_ID);
-                if (nearNetwork) {
-                    if (requestId !== latestAddressRequestRef.current)
-                        return null;
-                    return {
-                        address: treasuryId,
-                        memo: null,
-                        minDepositAmount: null,
-                        quoteDepositAddress: null,
-                    };
-                }
             }
 
             // Guests / non-members can generate deposit addresses (public + confidential).
@@ -769,33 +746,19 @@ export function DepositModal({
         const isConfidentialShare =
             isConfidential && isInternalNetworkId(selectedNetwork?.id);
 
-        // Internal near.com address: the treasury itself. Confidential bridge
-        // address: the reusable quote id plus token/network so the share page
-        // re-derives the chain address. Public treasury: bridge address +
-        // token/network for display.
+        // Internal near.com address: the treasury itself. Every other network:
+        // the share page re-derives the address from the treasury itself.
         const path = isConfidentialShare
             ? buildPaySharePath(treasuryId, {
                   kind: "confidential",
                   source: "trezu",
               })
-            : isConfidential &&
-                depositInfo.quoteDepositAddress &&
-                selectedAsset?.id &&
-                selectedNetwork?.id
+            : selectedNetwork?.id
               ? buildPaySharePath(treasuryId, {
                     kind: "public",
-                    id: depositInfo.quoteDepositAddress,
-                    token: selectedAsset.id,
                     network: selectedNetwork.id,
                 })
-              : selectedAsset?.id && selectedNetwork?.id
-                ? buildPaySharePath(treasuryId, {
-                      kind: "public",
-                      id: depositInfo.address,
-                      token: selectedAsset.id,
-                      network: selectedNetwork.id,
-                  })
-                : null;
+              : null;
 
         if (!path) return;
         router.push(path);
@@ -843,15 +806,12 @@ export function DepositModal({
     });
 
     const isInternalNetwork = isInternalNetworkId(selectedNetwork?.id);
-    const selectedAssetPriceUsd = useMemo(() => {
-        if (!selectedAsset) return null;
-        const id = selectedAsset.id.toLowerCase();
-        return (
-            aggregatedTreasuryTokens.find(
-                (asset) => asset.id.toLowerCase() === id,
-            )?.price ?? null
-        );
-    }, [aggregatedTreasuryTokens, selectedAsset]);
+    // Priced by token id so the minimum reads in dollars even for tokens the
+    // treasury does not hold yet.
+    const { data: selectedTokenData } = useToken(
+        selectedBridgeNetwork?.balanceAssetId,
+    );
+    const selectedAssetPriceUsd = selectedTokenData?.price ?? null;
 
     const receiveCard = useMemo(() => {
         if (isInternalNetwork) return buildInternalReceiveCopy(t);

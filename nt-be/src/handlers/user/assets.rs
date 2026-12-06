@@ -29,7 +29,7 @@ use crate::{
         INTENTS_CONTRACT_ID, NEAR_DECIMALS, NEAR_ICON, REF_FINANCE_CONTRACT_ID,
         intents_chains::ChainIcons,
         intents_tokens::{find_token_by_symbol, find_unified_asset_id},
-        near_ft_whitelist::NEAR_FT_WHITELIST,
+        near_ft_whitelist::{NEAR_FT_WHITELIST, is_whitelisted_near_ft},
     },
     handlers::intents::confidential::balances::fetch_confidential_balances,
     handlers::intents::confidential::gold::cursors::{
@@ -211,7 +211,7 @@ fn resolve_token_meta_and_unified_id<'a>(
 /// the parsed response. Shared by the assets endpoint and the monitor cycle's
 /// FT token discovery.
 pub async fn fetch_fastnear_account_full(
-    http_client: &reqwest::Client,
+    http_client: &crate::observability::HttpClient,
     fastnear_api_key: &str,
     account_id: &str,
 ) -> Result<FastNearResponse, Box<dyn std::error::Error + Send + Sync>> {
@@ -238,7 +238,7 @@ async fn fetch_whitelisted_tokens_from_rpc(
         .fetch_from(&state.network)
         .await
         .map_err(|e| {
-            eprintln!("Error fetching whitelisted tokens from RPC: {}", e);
+            tracing::warn!("Error fetching whitelisted tokens from RPC: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to fetch whitelisted tokens".to_string(),
@@ -275,7 +275,7 @@ async fn fetch_user_balances(
     )
     .await
     .map_err(|e| {
-        eprintln!("Error fetching user balances: {}", e);
+        tracing::warn!("Error fetching user balances: {}", e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to fetch user balances".to_string(),
@@ -315,7 +315,7 @@ async fn fetch_intents_owned_tokens(
         .fetch_from(&state.network)
         .await
         .map_err(|e| {
-            eprintln!("Error fetching owned tokens from intents.near: {}", e);
+            tracing::warn!("Error fetching owned tokens from intents.near: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to fetch owned tokens from intents.near".to_string(),
@@ -326,6 +326,7 @@ async fn fetch_intents_owned_tokens(
 }
 
 /// Fetches balances for multiple tokens from intents.near
+#[tracing::instrument(level = "debug", skip_all, fields(account_id = %account_id, tokens = token_ids.len()))]
 async fn fetch_intents_balances(
     state: &Arc<AppState>,
     account_id: &AccountId,
@@ -347,7 +348,7 @@ async fn fetch_intents_balances(
         .fetch_from(&state.network)
         .await
         .map_err(|e| {
-            eprintln!("Error fetching balances from intents.near: {}", e);
+            tracing::warn!("Error fetching balances from intents.near: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to fetch balances from intents.near".to_string(),
@@ -417,7 +418,7 @@ async fn load_confidential_ledger_balances(
 ) -> Result<Option<Vec<(String, String)>>, (StatusCode, String)> {
     use bigdecimal::Zero;
 
-    use crate::constants::intents_tokens::get_defuse_tokens_map;
+    use crate::constants::intents_tokens::decimals_for_held_defuse_asset;
     use crate::handlers::public_history::confidential_list;
     use crate::handlers::public_history::silver::models::decimal_denominator;
 
@@ -441,13 +442,14 @@ async fn load_confidential_ledger_balances(
         return Ok(None);
     }
 
-    let defuse_map = get_defuse_tokens_map();
     let mut balances = Vec::with_capacity(ledger.len());
     for (asset, balance) in ledger {
         if balance.sign() == bigdecimal::num_bigint::Sign::Minus || balance.is_zero() {
             continue;
         }
-        let Some(token_info) = defuse_map.get(&asset) else {
+        // Catalog ids, plus ids in `retired-tokens.json`. An id in neither
+        // has no decimals, so the decimal ledger amount cannot be shown raw.
+        let Some(decimals) = decimals_for_held_defuse_asset(&asset) else {
             tracing::warn!(
                 "{} unknown defuse asset {} in ledger, skipping",
                 account,
@@ -455,7 +457,7 @@ async fn load_confidential_ledger_balances(
             );
             continue;
         };
-        let scale = decimal_denominator(i32::from(token_info.decimals));
+        let scale = decimal_denominator(i32::from(decimals));
         let raw = (&balance * &scale).with_scale(0);
         balances.push((asset, raw.to_string()));
     }
@@ -648,11 +650,19 @@ async fn load_public_ledger_inputs(
     };
 
     let metadata_ids = heads.metadata_ids();
-    let metadata_map = if metadata_ids.is_empty() {
+    // Catalog first (Ref / tokens.json / chaindefuser). Native NEAR FTs that
+    // are only on `NEAR_FT_WHITELIST` have no catalog row, so the live assets
+    // path already opts those ids into NearBlocks. Do the same here or
+    // `into_inputs` drops them as "no metadata".
+    let (custom_ids, catalog_ids) = partition_ledger_metadata_ids(metadata_ids);
+    let mut metadata_map = if catalog_ids.is_empty() {
         HashMap::new()
     } else {
-        fetch_tokens_metadata_enriched(state, &metadata_ids, false).await
+        fetch_tokens_metadata_enriched(state, &catalog_ids, false).await
     };
+    if !custom_ids.is_empty() {
+        metadata_map.extend(fetch_tokens_metadata_enriched(state, &custom_ids, true).await);
+    }
     let (staking_balance, chain_near) = tokio::try_join!(
         fetch_staking_balances_for_pools(&state.network, account, &heads.staking_pool_ids),
         fetch_chain_near_balance(state, account)
@@ -663,6 +673,14 @@ async fn load_public_ledger_inputs(
         staking_balance,
         chain_near,
     )))
+}
+
+/// Whitelist FTs go to the NearBlocks-enabled fetch; everything else stays on
+/// the catalog path (`allow_nearblocks = false`).
+fn partition_ledger_metadata_ids(metadata_ids: Vec<String>) -> (Vec<String>, Vec<String>) {
+    metadata_ids
+        .into_iter()
+        .partition(|id| is_whitelisted_near_ft(id))
 }
 
 /// Storage the DAO still has to grow between a payment proposal and its
@@ -716,7 +734,7 @@ async fn fetch_chain_near_balance(
         .fetch_from(&state.network)
         .await
         .map_err(|e| {
-            eprintln!("Error fetching NEAR balance for {}: {}", account_id, e);
+            tracing::warn!("Error fetching NEAR balance for {}: {}", account_id, e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Failed to fetch NEAR balance: {}", e),
@@ -1011,7 +1029,7 @@ async fn load_live_public_balances(
         ref_data_result?;
 
     let intents_balances = intents_data_result.unwrap_or_else(|e| {
-        eprintln!("Warning: Failed to fetch intents tokens: {:?}", e);
+        tracing::warn!("Failed to fetch intents tokens: {:?}", e);
         Vec::new()
     });
 
@@ -1055,6 +1073,7 @@ async fn load_live_public_balances(
     })
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %account))]
 pub async fn compute_user_assets(
     state: &Arc<AppState>,
     account: &AccountId,
@@ -1074,7 +1093,7 @@ pub async fn compute_user_assets(
     // Ref whitelist tokens + intents + lockup + NEAR (no NearBlocks)
     let mut ref_token_ids: Vec<String> = ref_tokens_with_balances
         .iter()
-        .filter(|(id, _)| !NEAR_FT_WHITELIST.contains(&id.as_str()))
+        .filter(|(id, _)| !is_whitelisted_near_ft(id))
         .map(|(id, _)| id.clone())
         .collect();
     ref_token_ids.extend(
@@ -1092,7 +1111,7 @@ pub async fn compute_user_assets(
     // Custom whitelist tokens (with NearBlocks fallback)
     let custom_token_ids: Vec<String> = ref_tokens_with_balances
         .iter()
-        .filter(|(id, _)| NEAR_FT_WHITELIST.contains(&id.as_str()))
+        .filter(|(id, _)| is_whitelisted_near_ft(id))
         .map(|(id, _)| id.clone())
         .collect();
 
@@ -1110,7 +1129,7 @@ pub async fn compute_user_assets(
     // ── Build SimplifiedToken list ──────────────────────────────────────
 
     let near_token_meta = metadata_map.get("near").cloned().unwrap_or_else(|| {
-        eprintln!("[User Assets] Warning: wrap.near metadata not found, using fallback");
+        tracing::warn!("user assets: wrap.near metadata not found, using fallback");
         TokenMetadataResponse::create_near_metadata(None, None)
     });
 
@@ -1347,6 +1366,12 @@ pub async fn compute_user_assets(
         .collect())
 }
 
+/// Memory grows with how many asset computations overlap and is not handed
+/// back afterwards, so a user opening a long treasury list must not run them
+/// all at once.
+static USER_ASSETS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = auth.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_user_assets(
     State(state): State<Arc<AppState>>,
     auth: crate::auth::OptionalAuthUser,
@@ -1369,6 +1394,10 @@ pub async fn get_user_assets(
             } else {
                 AssetsScope::Public
             };
+            let _slot = USER_ASSETS_SLOTS
+                .acquire()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             compute_user_assets(&state_clone, &account_clone, scope).await
         })
         .await?;
@@ -1380,6 +1409,7 @@ pub async fn get_user_assets(
 /// the DAO account (NEAR / NEP-141) or its public intents balance instead of
 /// the confidential balance. Sponsor-fronted NEAR is excluded and the request
 /// fails when that accounting cannot be loaded (never falls back to gross).
+#[tracing::instrument(level = "info", skip_all, fields(account_id = %params.account_id, user = auth.0.as_ref().map(|u| u.account_id.as_str())))]
 pub async fn get_confidential_public_assets(
     State(state): State<Arc<AppState>>,
     auth: crate::auth::OptionalAuthUser,
@@ -1560,6 +1590,52 @@ mod tests {
 
         // Ledger totals alone must never invent staking availability.
         assert!(inputs.staking_balance.is_none());
+    }
+
+    #[test]
+    fn ledger_metadata_ids_route_whitelist_fts_to_nearblocks() {
+        assert!(is_whitelisted_near_ft("token.intear.near"));
+        assert!(is_whitelisted_near_ft("TOKEN.INTEAR.NEAR"));
+        assert!(is_whitelisted_near_ft("Token.Intear.near"));
+        assert!(!is_whitelisted_near_ft("usdt.tether-token.near"));
+        assert!(!is_whitelisted_near_ft("no-metadata.near"));
+
+        let heads = PublicLedgerHeads::partition(HashMap::from([
+            ("TOKEN.INTEAR.NEAR".to_string(), decimal("1")),
+            ("usdt.tether-token.near".to_string(), decimal("42")),
+            (
+                "intents.near:nep141:usdc.near".to_string(),
+                decimal("100.5"),
+            ),
+            ("no-metadata.near".to_string(), decimal("7")),
+        ]));
+        let (mut custom_ids, mut catalog_ids) = partition_ledger_metadata_ids(heads.metadata_ids());
+        custom_ids.sort();
+        catalog_ids.sort();
+
+        assert_eq!(custom_ids, vec!["TOKEN.INTEAR.NEAR".to_string()]);
+        assert_eq!(
+            catalog_ids,
+            vec![
+                "intents.near:nep141:usdc.near".to_string(),
+                "no-metadata.near".to_string(),
+                "usdt.tether-token.near".to_string(),
+            ]
+        );
+
+        let account: AccountId = "test.sputnik-dao.near".parse().unwrap();
+        let metadata_map = HashMap::from([(
+            "TOKEN.INTEAR.NEAR".to_string(),
+            metadata("TOKEN.INTEAR.NEAR", 18),
+        )]);
+        let inputs = heads.into_inputs(&account, &metadata_map, None, UNLOCKED_CHAIN);
+        assert_eq!(
+            inputs.ft_balances,
+            vec![(
+                "TOKEN.INTEAR.NEAR".to_string(),
+                U128::from(1_000_000_000_000_000_000)
+            )]
+        );
     }
 
     #[test]

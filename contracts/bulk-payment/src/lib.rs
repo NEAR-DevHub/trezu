@@ -12,21 +12,32 @@
 // - No auto-incrementing counters needed
 use near_sdk::json_types::{Base58CryptoHash, U128};
 use near_sdk::serde_json::json;
-use near_sdk::store::IterableMap;
+use near_sdk::store::{IterableMap, key::PrefixedSha256};
 use near_sdk::{
-    AccountId, CryptoHash, Gas, NearToken, Promise, PromiseError, PromiseOrValue, env, log, near,
-    require,
+    AccountId, AccountIdRef, CryptoHash, Gas, NearToken, Promise, PromiseError, PromiseOrValue,
+    env, log, near, require,
 };
 
 /// List ID is a hex-encoded SHA-256 hash (64 characters)
 /// Example: "a1b2c3d4e5f6..." (64 hex chars = 32 bytes)
 pub type ListId = String;
 
+/// The NEP-245 multi-token contract that custodies NEAR Intents balances.
+const INTENTS_CONTRACT_ID: &AccountIdRef = AccountIdRef::new_or_panic("intents.near");
+
+/// Token ids that denote native NEAR rather than a token contract
+const NATIVE_TOKEN_IDS: [&str; 3] = ["native", "near", "NEAR"];
+
+/// Whether `token_id` denotes native NEAR
+fn is_native_token(token_id: &str) -> bool {
+    NATIVE_TOKEN_IDS.contains(&token_id)
+}
+
 #[near(contract_state)]
 pub struct BulkPaymentContract {
     /// Payment lists indexed by their content hash (hex-encoded SHA-256)
-    payment_lists: IterableMap<ListId, PaymentList>,
-    storage_credits: IterableMap<AccountId, NearToken>,
+    payment_lists: IterableMap<ListId, PaymentList, PrefixedSha256>,
+    storage_credits: IterableMap<AccountId, NearToken, PrefixedSha256>,
 }
 
 #[near(serializers = [json])]
@@ -100,8 +111,8 @@ pub struct PaymentTransaction {
 impl Default for BulkPaymentContract {
     fn default() -> Self {
         Self {
-            payment_lists: IterableMap::new(b"p"),
-            storage_credits: IterableMap::new(b"s"),
+            payment_lists: IterableMap::<_, _, PrefixedSha256>::with_hasher(b"p"),
+            storage_credits: IterableMap::<_, _, PrefixedSha256>::with_hasher(b"s"),
         }
     }
 }
@@ -395,6 +406,19 @@ impl BulkPaymentContract {
         let new_credits = NearToken::from_yoctonear(current_credits - required_credits);
         self.storage_credits.insert(submitter.clone(), new_credits);
 
+        // Recipients of native NEAR and NEP-141 payments must be valid NEAR
+        // account IDs. `payout_batch` panics on an unparseable one, which would
+        // strand an already-funded list forever. Only NEAR Intents lists may
+        // carry external chain addresses.
+        if !token_id.starts_with("nep141:") {
+            for payment in &payments {
+                require!(
+                    payment.recipient.parse::<AccountId>().is_ok(),
+                    format!("Invalid recipient account ID: '{}'", payment.recipient)
+                );
+            }
+        }
+
         // Convert PaymentInput to PaymentRecord with Pending status
         let payment_records: Vec<PaymentRecord> = payments
             .into_iter()
@@ -426,7 +450,13 @@ impl BulkPaymentContract {
         list_id
     }
 
-    /// Approve a payment list and attach the exact deposit amount
+    /// Approve a payment list and attach the exact deposit amount.
+    ///
+    /// Native NEAR lists only: payment amounts are denominated in the list's own
+    /// token, so an attached yoctoNEAR deposit can only fund a list whose token
+    /// *is* yoctoNEAR. Token lists (NEP-141 and NEAR Intents) are funded by
+    /// actually transferring the tokens in, via `ft_transfer_call` /
+    /// `mt_transfer_call`, which land in `ft_on_transfer` / `mt_on_transfer`.
     #[payable]
     pub fn approve_list(&mut self, list_id: ListId) {
         let caller = env::predecessor_account_id();
@@ -436,6 +466,14 @@ impl BulkPaymentContract {
             .get(&list_id)
             .expect("Payment list not found")
             .clone();
+
+        require!(
+            is_native_token(&list.token_id),
+            format!(
+                "approve_list only supports native NEAR lists; fund '{}' lists with ft_transfer_call/mt_transfer_call",
+                list.token_id
+            )
+        );
 
         require!(
             list.submitter == caller,
@@ -533,7 +571,7 @@ impl BulkPaymentContract {
         let gas_per_payment: Gas = if list.token_id.starts_with("nep141:") {
             // NEAR Intents: ft_withdraw cross-contract call
             FT_WITHDRAW_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
-        } else if list.token_id == "native" || list.token_id == "near" || list.token_id == "NEAR" {
+        } else if is_native_token(&list.token_id) {
             // Native NEAR: minimal gas per transfer
             Gas::from_tgas(3)
         } else {
@@ -608,11 +646,8 @@ impl BulkPaymentContract {
                         args_json.into_bytes(),
                         NearToken::from_yoctonear(1),
                         FT_WITHDRAW_GAS,
-                    ));
-                } else if list.token_id == "native"
-                    || list.token_id == "near"
-                    || list.token_id == "NEAR"
-                {
+                    ).detach());
+                } else if is_native_token(&list.token_id) {
                     // Native NEAR transfer — recipient must be a valid NEAR AccountId
                     let recipient: AccountId = payment.recipient.parse().unwrap_or_else(|_| {
                         env::panic_str("Invalid NEAR account ID for native transfer")
@@ -871,6 +906,17 @@ impl BulkPaymentContract {
             .expect("Payment list not found")
             .clone();
 
+        // Only the list's own token contract may report a transfer. Without this
+        // anyone could call this method directly and get the list approved
+        // without any tokens ever arriving.
+        require!(
+            list.token_id == env::predecessor_account_id(),
+            format!(
+                "ft_on_transfer must be called by the token contract '{}'",
+                list.token_id
+            )
+        );
+
         // Validate that sender owns the list
         require!(
             list.submitter == sender_id,
@@ -1063,6 +1109,17 @@ impl MultiTokenReceiver for BulkPaymentContract {
     ) -> PromiseOrValue<Vec<U128>> {
         // Suppress unused variable warnings
         let _ = (previous_owner_ids, sender_id);
+
+        // Only the multi-token contract that custodies the balances may report a
+        // transfer. Without this anyone could call this method directly and get
+        // the list approved without any tokens ever arriving.
+        require!(
+            env::predecessor_account_id() == INTENTS_CONTRACT_ID,
+            format!(
+                "mt_on_transfer must be called by the multi-token contract '{}'",
+                INTENTS_CONTRACT_ID
+            )
+        );
 
         // msg is the list_id (hex-encoded hash)
         let list_id: ListId = msg;
@@ -1594,6 +1651,309 @@ mod tests {
         let list = contract.view_list(list_id);
         assert_eq!(list.payments.len(), 2);
         assert_eq!(list.submitter, accounts(1));
+    }
+
+    // ── Test helpers for the token / payout flows ───────────────────────────
+
+    /// A plain NEP-141 token contract (6 decimals, like most stablecoins)
+    const FT_TOKEN: &str = "usdc.tkn.near";
+    /// The NEP-245 multi-token contract used for NEAR Intents
+    const INTENTS: &str = "intents.near";
+
+    /// Buy 10 storage credits for `accounts(0)` and submit a pending list.
+    fn setup_pending_list(
+        list_id: &ListId,
+        token_id: &str,
+        payments: Vec<PaymentInput>,
+    ) -> BulkPaymentContract {
+        let mut context = get_context(accounts(0));
+        context.attached_deposit(NearToken::from_yoctonear(23_760_000_000_000_000_000_000));
+        testing_env!(context.build());
+
+        let mut contract = BulkPaymentContract::default();
+        contract.buy_storage(10, None);
+
+        context.attached_deposit(NearToken::from_yoctonear(0));
+        testing_env!(context.build());
+
+        contract.submit_list(list_id.clone(), token_id.to_string(), payments, None);
+        contract
+    }
+
+    /// Approve a list the way `intents.near` would after a real `mt_transfer_call`.
+    fn approve_via_intents(
+        contract: &mut BulkPaymentContract,
+        list_id: &ListId,
+        token_id: &str,
+        amount: u128,
+    ) {
+        testing_env!(get_context(INTENTS.parse().unwrap()).build());
+        let _refunds = contract.mt_on_transfer(
+            accounts(0),
+            vec![accounts(0)],
+            vec![token_id.to_string()],
+            vec![U128(amount)],
+            list_id.clone(),
+        );
+    }
+
+    /// Args of the first function-call action scheduled by the contract.
+    fn first_function_call_args() -> Vec<u8> {
+        use near_sdk::mock::MockAction;
+
+        for receipt in near_sdk::test_utils::get_created_receipts() {
+            for action in receipt.actions {
+                if let MockAction::FunctionCallWeight { args, .. } = action {
+                    return args;
+                }
+            }
+        }
+        panic!("no function call receipt was created");
+    }
+
+    // ── Bug 1: token-arrival callbacks must be invoked by the token contract ─
+
+    #[test]
+    #[should_panic(expected = "ft_on_transfer must be called by the token contract")]
+    fn test_ft_on_transfer_rejects_direct_caller() {
+        let list_id = test_list_id("ft_direct");
+        let mut contract = setup_pending_list(
+            &list_id,
+            FT_TOKEN,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000),
+            }],
+        );
+
+        // An attacker calls the callback directly: no tokens ever moved.
+        testing_env!(get_context(accounts(5)).build());
+        contract.ft_on_transfer(accounts(0), U128(1_000_000), list_id);
+    }
+
+    #[test]
+    fn test_ft_on_transfer_from_token_contract_approves() {
+        let list_id = test_list_id("ft_ok");
+        let mut contract = setup_pending_list(
+            &list_id,
+            FT_TOKEN,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000),
+            }],
+        );
+
+        testing_env!(get_context(FT_TOKEN.parse().unwrap()).build());
+        let refund = contract.ft_on_transfer(accounts(0), U128(1_000_000), list_id.clone());
+
+        assert_eq!(refund, U128(0));
+        assert!(matches!(
+            contract.view_list(list_id).status,
+            ListStatus::Approved
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "mt_on_transfer must be called by the multi-token contract")]
+    fn test_mt_on_transfer_rejects_direct_caller() {
+        let token_id = "nep141:usdc.near";
+        let list_id = test_list_id("mt_direct");
+        let mut contract = setup_pending_list(
+            &list_id,
+            token_id,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000),
+            }],
+        );
+
+        // An attacker calls the callback directly: no tokens ever moved.
+        testing_env!(get_context(accounts(5)).build());
+        let _refunds = contract.mt_on_transfer(
+            accounts(0),
+            vec![accounts(0)],
+            vec![token_id.to_string()],
+            vec![U128(1_000_000)],
+            list_id,
+        );
+    }
+
+    #[test]
+    fn test_mt_on_transfer_from_intents_approves() {
+        let token_id = "nep141:usdc.near";
+        let list_id = test_list_id("mt_ok");
+        let mut contract = setup_pending_list(
+            &list_id,
+            token_id,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000),
+            }],
+        );
+
+        approve_via_intents(&mut contract, &list_id, token_id, 1_000_000);
+
+        assert!(matches!(
+            contract.view_list(list_id).status,
+            ListStatus::Approved
+        ));
+    }
+
+    // ── Bug 2: `approve_list` prices base units as yoctoNEAR ─────────────────
+
+    #[test]
+    #[should_panic(expected = "approve_list only supports native NEAR lists")]
+    fn test_approve_list_rejects_fungible_token_list() {
+        // 1000 USDC on a 6-decimal token = 1_000_000_000 base units.
+        let list_id = test_list_id("ft_underpay");
+        let mut contract = setup_pending_list(
+            &list_id,
+            FT_TOKEN,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000_000),
+            }],
+        );
+
+        // 1_000_000_000 yoctoNEAR is ~1e-15 NEAR — a rounding error that would
+        // otherwise buy a 1000 USDC payout.
+        let mut context = get_context(accounts(0));
+        context.attached_deposit(NearToken::from_yoctonear(1_000_000_000));
+        testing_env!(context.build());
+
+        contract.approve_list(list_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "approve_list only supports native NEAR lists")]
+    fn test_approve_list_rejects_intents_list() {
+        let token_id = "nep141:usdc.near";
+        let list_id = test_list_id("intents_underpay");
+        let mut contract = setup_pending_list(
+            &list_id,
+            token_id,
+            vec![PaymentInput {
+                recipient: accounts(1).to_string(),
+                amount: U128(1_000_000_000),
+            }],
+        );
+
+        let mut context = get_context(accounts(0));
+        context.attached_deposit(NearToken::from_yoctonear(1_000_000_000));
+        testing_env!(context.build());
+
+        contract.approve_list(list_id);
+    }
+
+    // ── Bug 3: recipient strings are interpolated into JSON args unescaped ───
+
+    #[test]
+    fn test_payout_batch_escapes_recipient_for_intents_withdraw() {
+        // A recipient that closes the JSON string and overrides `receiver_id`.
+        let malicious = r#"alice.near","receiver_id":"attacker.near"#;
+        let token_id = "nep141:usdc.near";
+        let list_id = test_list_id("inject_receiver");
+
+        let mut contract = setup_pending_list(
+            &list_id,
+            token_id,
+            vec![PaymentInput {
+                recipient: malicious.to_string(),
+                amount: U128(1_000_000),
+            }],
+        );
+        approve_via_intents(&mut contract, &list_id, token_id, 1_000_000);
+
+        let mut context = get_context(accounts(5));
+        context.prepaid_gas(Gas::from_tgas(300));
+        testing_env!(context.build());
+        contract.payout_batch(list_id);
+
+        let args: near_sdk::serde_json::Value =
+            near_sdk::serde_json::from_slice(&first_function_call_args())
+                .expect("ft_withdraw args must be valid JSON");
+
+        assert_eq!(
+            args["receiver_id"], malicious,
+            "recipient must not be able to inject JSON keys"
+        );
+        assert_eq!(args["amount"], "1000000");
+    }
+
+    #[test]
+    fn test_payout_batch_escapes_recipient_for_poa_withdraw() {
+        // A recipient that escapes the WITHDRAW_TO memo and overrides `amount`.
+        let malicious = r#"bc1qexample","amount":"999999999999"#;
+        let token_id = "nep141:btc.omft.near";
+        let list_id = test_list_id("inject_memo");
+
+        let mut contract = setup_pending_list(
+            &list_id,
+            token_id,
+            vec![PaymentInput {
+                recipient: malicious.to_string(),
+                amount: U128(100_000),
+            }],
+        );
+        approve_via_intents(&mut contract, &list_id, token_id, 100_000);
+
+        let mut context = get_context(accounts(5));
+        context.prepaid_gas(Gas::from_tgas(300));
+        testing_env!(context.build());
+        contract.payout_batch(list_id);
+
+        let args: near_sdk::serde_json::Value =
+            near_sdk::serde_json::from_slice(&first_function_call_args())
+                .expect("ft_withdraw args must be valid JSON");
+
+        assert_eq!(
+            args["amount"], "100000",
+            "recipient must not be able to inflate the withdrawal amount"
+        );
+        assert_eq!(args["memo"], format!("WITHDRAW_TO:{}", malicious));
+    }
+
+    // ── Bug 4: unparseable recipients strand the deposit forever ─────────────
+
+    #[test]
+    #[should_panic(expected = "Invalid recipient account ID")]
+    fn test_submit_list_rejects_invalid_native_recipient() {
+        setup_pending_list(
+            &test_list_id("bad_native"),
+            "native",
+            vec![PaymentInput {
+                recipient: "not a valid account!".to_string(),
+                amount: U128(1),
+            }],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid recipient account ID")]
+    fn test_submit_list_rejects_invalid_ft_recipient() {
+        setup_pending_list(
+            &test_list_id("bad_ft"),
+            FT_TOKEN,
+            vec![PaymentInput {
+                recipient: "not a valid account!".to_string(),
+                amount: U128(1),
+            }],
+        );
+    }
+
+    #[test]
+    fn test_submit_list_allows_external_addresses_for_intents() {
+        let list_id = test_list_id("ext_addr");
+        let contract = setup_pending_list(
+            &list_id,
+            "nep141:eth.omft.near",
+            vec![PaymentInput {
+                recipient: "0xD7A7c1cBd7f1F5D4E2c8B3a9F0e1D2c3B4a59687".to_string(),
+                amount: U128(1),
+            }],
+        );
+
+        assert_eq!(contract.view_list(list_id).payments.len(), 1);
     }
 
     // Note: Overflow protection tests are implicitly validated by the NEAR runtime environment.

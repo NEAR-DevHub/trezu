@@ -59,7 +59,11 @@ export function BatchPaymentCell({
     timestamp,
     textOnly = false,
 }: BatchPaymentCellProps) {
-    const { data: batchData, isLoading } = useBatchPayment(data.batchId);
+    const { data: batchData, isLoading } = useBatchPayment(
+        data.batchId,
+        undefined,
+        data.contractId,
+    );
 
     if (isLoading) {
         return (

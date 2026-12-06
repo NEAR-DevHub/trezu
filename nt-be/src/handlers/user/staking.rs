@@ -73,8 +73,12 @@ struct RewardFeeFraction {
 }
 
 #[derive(Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-struct NearblocksValidatorsResponse {
+struct NearblocksValidatorsInfoResponse {
+    data: NearblocksValidatorsInfo,
+}
+
+#[derive(Deserialize, Debug)]
+struct NearblocksValidatorsInfo {
     last_epoch_apy: String,
 }
 
@@ -89,7 +93,7 @@ async fn fetch_nearblocks_last_epoch_apy(
         .cached(CacheTier::VeryLongTerm, cache_key, async move {
             let mut request = state_clone
                 .http_client
-                .get("https://api.nearblocks.io/v1/validators")
+                .get("https://api.nearblocks.io/v3/validators/info")
                 .header("accept", "application/json");
             if let Some(api_key) = state_clone.env_vars.nearblocks_api_key.as_ref() {
                 request = request.header("Authorization", format!("Bearer {}", api_key));
@@ -108,17 +112,17 @@ async fn fetch_nearblocks_last_epoch_apy(
                 )
             })?;
 
-            let payload: NearblocksValidatorsResponse = response.json().await.map_err(|e| {
+            let payload: NearblocksValidatorsInfoResponse = response.json().await.map_err(|e| {
                 (
                     StatusCode::BAD_GATEWAY,
                     format!("Failed to parse Nearblocks validators response: {}", e),
                 )
             })?;
 
-            let apy = payload.last_epoch_apy.parse::<f64>().map_err(|e| {
+            let apy = payload.data.last_epoch_apy.parse::<f64>().map_err(|e| {
                 (
                     StatusCode::BAD_GATEWAY,
-                    format!("Invalid lastEpochApy in Nearblocks response: {}", e),
+                    format!("Invalid last_epoch_apy in Nearblocks response: {}", e),
                 )
             })?;
             Ok::<_, (StatusCode, String)>(apy)
@@ -169,6 +173,7 @@ async fn fetch_staking_validator_details(
         .await
 }
 
+#[tracing::instrument(level = "info", skip_all, fields(pool_id = %params.pool_id))]
 pub async fn get_staking_validator_details(
     State(state): State<Arc<AppState>>,
     Query(params): Query<StakingValidatorQuery>,
@@ -195,7 +200,7 @@ async fn fetch_staking_pools_fastnear(
         .send()
         .await
         .map_err(|e| {
-            eprintln!("Error fetching staking pools from FastNear: {}", e);
+            tracing::warn!("Error fetching staking pools from FastNear: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to fetch staking pools from FastNear".to_string(),
@@ -203,7 +208,7 @@ async fn fetch_staking_pools_fastnear(
         })?;
 
     let data: StakingPoolsApiResponse = response.json().await.map_err(|e| {
-        eprintln!("Error parsing FastNear staking response: {}", e);
+        tracing::warn!("Error parsing FastNear staking response: {}", e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to parse FastNear staking response".to_string(),
@@ -232,7 +237,7 @@ async fn fetch_staking_pools_neartreasury(
         .send()
         .await
         .map_err(|e| {
-            eprintln!("Error fetching staking pools from NearTreasury API: {}", e);
+            tracing::warn!("Error fetching staking pools from NearTreasury API: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to fetch staking pools from NearTreasury API".to_string(),
@@ -240,7 +245,7 @@ async fn fetch_staking_pools_neartreasury(
         })?;
 
     let data: StakingPoolsApiResponse = response.json().await.map_err(|e| {
-        eprintln!("Error parsing NearTreasury staking response: {}", e);
+        tracing::warn!("Error parsing NearTreasury staking response: {}", e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to parse NearTreasury staking response".to_string(),
@@ -284,7 +289,7 @@ async fn fetch_staking_pools(
                     pools.extend(fastnear_pools);
                 }
                 Err(e) => {
-                    eprintln!("Warning: FastNear staking pools API failed: {:?}", e);
+                    tracing::warn!("FastNear staking pools API failed: {:?}", e);
                 }
             }
 
@@ -293,7 +298,7 @@ async fn fetch_staking_pools(
                     pools.extend(neartreasury_pools);
                 }
                 Err(e) => {
-                    eprintln!("Warning: NearTreasury staking pools API failed: {:?}", e);
+                    tracing::warn!("NearTreasury staking pools API failed: {:?}", e);
                 }
             }
 
@@ -303,6 +308,7 @@ async fn fetch_staking_pools(
 }
 
 /// Fetch balance from a single staking pool
+#[tracing::instrument(level = "debug", skip_all, fields(pool_id = %pool_id))]
 async fn fetch_staking_pool_balance(
     network: &NetworkConfig,
     account_id: &AccountId,
@@ -367,7 +373,7 @@ pub async fn fetch_staking_balances(
             let pool_balances = results.into_iter().filter_map(|result| match result {
                 Ok(balance) => Some(balance),
                 Err(e) => {
-                    eprintln!("Warning: Failed to fetch balance from pool: {:?}", e);
+                    tracing::warn!("Failed to fetch balance from pool: {:?}", e);
                     None
                 }
             });
@@ -378,6 +384,7 @@ pub async fn fetch_staking_balances(
 
 /// Read current staking state for known pools without a history API dependency.
 /// A failed pool read must fail the ledger response instead of understating funds.
+#[tracing::instrument(level = "debug", skip_all, fields(account_id = %account_id, pools = pool_ids.len()))]
 pub(crate) async fn fetch_staking_balances_for_pools(
     network: &NetworkConfig,
     account_id: &AccountId,

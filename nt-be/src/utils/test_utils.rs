@@ -112,11 +112,18 @@ pub fn build_test_state(db_pool: sqlx::PgPool) -> AppState {
     ));
 
     let (event_tx, _) = tokio::sync::broadcast::channel(crate::events::EVENT_BUS_CAPACITY);
+    let relay_lanes = Arc::new(
+        crate::handlers::relay::operations::lanes::SponsorLanes::from_keys(
+            &env_vars.signer_key,
+            &env_vars.sponsor_lane_keys,
+        )
+        .expect("sponsor lanes"),
+    );
 
     AppState {
         cache: Cache::new(),
         telegram_client: crate::utils::telegram::TelegramClient::default(),
-        http_client,
+        http_client: crate::observability::traced_http_client(http_client),
         nearblocks_gate,
         defillama_limiter: crate::utils::rate_limiter::RateLimiter::per_minute(
             "defillama-test",
@@ -139,6 +146,9 @@ pub fn build_test_state(db_pool: sqlx::PgPool) -> AppState {
         event_tx,
         background_jobs_status: Arc::new(crate::jobs::leadership::BackgroundJobsStatus::new()),
         creation_sweep_notify: Arc::new(tokio::sync::Notify::new()),
+        relay_lanes,
+        relay_wake: Arc::new(tokio::sync::Notify::new()),
+        intent_submit_wake: Arc::new(tokio::sync::Notify::new()),
     }
 }
 

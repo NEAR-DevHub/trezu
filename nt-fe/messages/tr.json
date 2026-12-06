@@ -47,6 +47,7 @@
         "generateReceipt": "PDF makbuzu oluştur",
         "generatedOn": "Oluşturulma tarihi: {date}",
         "receiptTitle": "Makbuz No. {proposalId} · Ödeme tarihi <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Makbuz No. {proposalId} · Alınma tarihi <datePart>{date}</datePart>",
         "createYourTreasury": "Kendi hazineni yönet",
         "createYourTreasuryDescription": "Depozito yok, kurulum ücreti yok. Saniyeler içinde bir hazine oluştur.",
         "sender": "Gönderen",
@@ -725,7 +726,7 @@
             "received": "Alındı",
             "priceDifference": "Fiyat Farkı",
             "priceDifferenceTooltip": "Aldığınız USD değerinin, gönderdiğiniz USD değeriyle nasıl karşılaştırıldığını gösterir.",
-            "slippageTolerance": "Kayma Toleransı",
+            "slippageTolerance": "İzin Verilen Fiyat Sapması",
             "estimatedTime": "Tahmini Süre",
             "seconds": "{count} saniye",
             "description": "Açıklama",
@@ -785,12 +786,12 @@
             "send": "Gönder",
             "receive": "Al",
             "rate": "Oran",
-            "priceSlippageLimit": "Fiyat Kayması Limiti",
-            "slippageTooltip": "Bu, bu talep için tanımlanan kayma limitidir. Yürütme sırasında piyasa oranı bu eşiğin ötesinde değişirse, talep otomatik olarak başarısız olur.",
+            "priceSlippageLimit": "Fiyat Sapması Limiti",
+            "slippageTooltip": "Bu, bu talep için tanımlanan fiyat sapması limitidir. Yürütme sırasında piyasa oranı bu eşiğin ötesinde değişirse, talep otomatik olarak başarısız olur.",
             "estimatedTimeTooltip": "Depozito işlemi onaylandıktan sonra takasın yürütülmesi için tahmini süre.",
             "minReceive": "Min. Alınacak",
             "minimumReceived": "Alınacak Minimum",
-            "minReceiveTooltip": "Bu, talep için ayarlanan kayma limitine göre bu takastan alacağınız minimum miktardır.",
+            "minReceiveTooltip": "Bu, talep için ayarlanan fiyat sapması limitine göre bu takastan alacağınız minimum miktardır.",
             "depositAddress": "Depozito Adresi",
             "depositAddressTooltip": "Zincirler arası takas yürütme için tokenlerin gönderileceği 1Click depozito adresi.",
             "quoteSignature": "Teklif İmzası",
@@ -1594,7 +1595,7 @@
         "heading": "Takas",
         "sell": "Sat",
         "receive": "Al",
-        "slippageTolerance": "Kayma Toleransı",
+        "slippageTolerance": "İzin Verilen Fiyat Sapması",
         "disabled": {
             "differentTokens": "Tokenler farklı olmalıdır",
             "enterAmount": "Takas etmek için bir miktar girin"
@@ -1610,7 +1611,7 @@
             "estimatedTimeTooltip": "Takası tamamlamak için yaklaşık süre.",
             "instant": "Anında",
             "minimumReceived": "Alınacak Minimum",
-            "minimumReceivedTooltip": "Bu, talep için ayarlanan kayma limitine göre bu takastan alacağınız minimum miktardır.",
+            "minimumReceivedTooltip": "Bu, talep için ayarlanan fiyat sapması limitine göre bu takastan alacağınız minimum miktardır.",
             "depositAddress": "Depozito Adresi",
             "depositAddressCopied": "Depozito adresi kopyalandı",
             "quoteExpires": "Teklif Sona Erme",
@@ -2268,11 +2269,11 @@
     },
     "exchangeSettings": {
         "title": "Takas Ayarları",
-        "slippageTolerance": "Kayma Toleransı",
+        "slippageTolerance": "İzin Verilen Fiyat Sapması",
         "custom": "Özel",
         "customPlaceholder": "örn: %2",
-        "slippageRange": "Kayma %0,01 ile %100 arasında olmalıdır",
-        "enterSlippage": "Lütfen bir kayma toleransı girin",
+        "slippageRange": "Fiyat sapması %0,01 ile %100 arasında olmalıdır",
+        "enterSlippage": "Lütfen izin verilen fiyat sapmasını girin",
         "slippageHelp": "Fiyat bu yüzdeden fazla değişirse, fonlarınızı korumak için işlem iptal edilecektir.",
         "save": "Kaydet"
     },
@@ -2398,7 +2399,7 @@
     "pageTours": {
         "paymentsBulk": "Tek bir akışta birden fazla ödeme oluşturun",
         "paymentsPending": "Onay bekleyen ödemeleri kontrol edin",
-        "exchangeSettings": "Bir takasta kabul edeceğiniz maksimum fiyat değişimini (slippage) ayarlayın.",
+        "exchangeSettings": "Bir takasta kabul edeceğiniz maksimum fiyat sapmasını ayarlayın.",
         "membersPending": "Onay bekleyen üye ile ilgili talepleri görün",
         "guestSaveIntro": "Bu hazinenin misafirisiniz. Yalnızca verileri görüntüleyebilirsiniz.",
         "guestSaveAction": "Bu misafir hazineyi hazinelerinize kaydedebilirsiniz.",
@@ -2447,7 +2448,9 @@
         "viewRequest": "Talebi Görüntüle",
         "proposalRemoved": "Öneriniz kaldırıldı",
         "voteSubmitted": "Oyunuz gönderildi",
-        "votesSubmitted": "Oylarınız gönderildi"
+        "votesSubmitted": "Oylarınız gönderildi",
+        "confirmingTransaction": "İşleminiz onaylanıyor…",
+        "confirmingTransactionBody": "Ağ şu anda yavaş. Çalışmaya devam edebilirsiniz; onaylanır onaylanmaz burayı güncelleyeceğiz."
     },
     "tokenInput": {
         "max": "MAX",
@@ -2668,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Katılma isteğiniz bekliyor",
             "description": "Bu hazineyi şimdi görüntüleyebilirsiniz. Bir üye sizi onayladığında, rolünüze göre istek oluşturabilir, oy verebilir veya fonları yönetebilirsiniz."
+        },
+        "onboardAgent": {
+            "title": "Ajanınızı ekleyin",
+            "description": "Ajanınızı Trezu için hazırlayın.",
+            "close": "Kapat",
+            "copyPrompt": "Ajan için istemi kopyala",
+            "copying": "İstem hazırlanıyor…",
+            "copiedTitle": "İstem kopyalandı",
+            "copiedDescription": "Ajanınıza yapıştırın.",
+            "hiddenTitle": "Kart gizlendi",
+            "hiddenDescription": "İstemi istediğiniz zaman hesap menünüzden kopyalayabilirsiniz.",
+            "inviteFailed": "Ajanınız için davet oluşturulamadı. Lütfen tekrar deneyin."
         },
         "infoBox": {
             "title": "Trezu'dan daha fazlasını alın",
@@ -3008,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Hazinede bu ödeme için yeterli bakiye yok.",
+            "INSUFFICIENT_STORAGE": "Hazinede bu talebi zincire kaydetmek için yeterli NEAR yok. Hazineye biraz NEAR ekleyip tekrar deneyin.",
             "REQUEST_EXPIRED": "Bu isteğin süresi onaylanmadan önce doldu.",
             "REQUEST_NOT_ACTIVE": "Bu istek artık oylamaya açık değil.",
             "ALREADY_VOTED": "Bu istek için zaten oy kullandınız.",
