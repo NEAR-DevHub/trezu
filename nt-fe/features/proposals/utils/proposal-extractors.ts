@@ -44,6 +44,7 @@ import type {
     VestingSchedule,
     VoteData,
 } from "../types/index";
+import { getBulkPaymentTarget } from "./bulk-payment-target";
 import { extractConfidentialBulkDestinationAssetId } from "./confidential-bulk-utils";
 import { getProposalUIKind } from "./proposal-utils";
 
@@ -733,6 +734,8 @@ export function extractBatchPaymentRequestData(
         tokenId,
         totalAmount,
         batchId,
+        // The list lives on the contract this proposal called.
+        contractId: getBulkPaymentTarget(functionCall)?.contractId,
         notes: title ? title : notes,
         ...(destinationAssetId ? { destinationAssetId } : {}),
     };

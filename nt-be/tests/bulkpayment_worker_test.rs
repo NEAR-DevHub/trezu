@@ -6,7 +6,8 @@
 //! making an unnecessary transaction call.
 //!
 //! Uses real mainnet list_id: 9945024033f352fc2070510dbf3866b959a2b2a1da8a22b3e24b448ec65f64bf
-//! on bulkpayment.near — this list has status "Approved" but both payments are "Paid".
+//! on the deprecated bulkpayment.near factory (superseded by bulk-helper.near)
+//! — this list has status "Approved" but both payments are "Paid".
 
 mod common;
 
@@ -14,12 +15,13 @@ use nt_be::handlers::bulkpayment::worker::{add_pending_list, query_and_process_p
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// List on bulkpayment.near with status "Approved" but all payments already "Paid"
+/// List on the deprecated bulkpayment.near with status "Approved" but all payments already "Paid"
 const FULLY_PAID_LIST_ID: &str = "9945024033f352fc2070510dbf3866b959a2b2a1da8a22b3e24b448ec65f64bf";
 
 /// Test: worker should NOT call payout_batch for a list with zero pending payments.
 ///
-/// This list exists on mainnet (bulkpayment.near) with:
+/// This list exists on mainnet on the deprecated bulkpayment.near factory
+/// (the default contract is now bulk-helper.near) with:
 /// - status: "Approved"
 /// - payments: 2 recipients, both with status { "Paid": { block_height: ... } }
 ///
@@ -50,6 +52,7 @@ async fn test_worker_skips_payout_for_fully_paid_list(pool: PgPool) -> sqlx::Res
     let state = Arc::new(
         nt_be::AppState::builder()
             .db_pool(pool.clone())
+            .bulk_payment_contract_id("bulkpayment.near".parse().unwrap())
             .build()
             .await
             .expect("Failed to build AppState"),

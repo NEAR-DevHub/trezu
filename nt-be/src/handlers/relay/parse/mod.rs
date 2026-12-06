@@ -36,7 +36,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    handlers::relay::confidential::extract_v1_signer_hash_from_kind, utils::api_error::ApiError,
+    handlers::{
+        intents::confidential::submitter::extract_v1_signer_hash_from_kind,
+        proposals::scraper::extract_from_description,
+    },
+    utils::api_error::ApiError,
 };
 
 // ─── Request / response DTOs ─────────────────────────────────────────────────────
@@ -205,10 +209,7 @@ pub enum RelaySubmission {
 #[derive(Debug)]
 pub enum MetaRelay {
     Supported(SignedDelegateAction),
-    PostQuantum {
-        sender_id: AccountId,
-        bytes: Vec<u8>,
-    },
+    PostQuantum { sender_id: AccountId },
 }
 
 /// The sponsor-prepared replay of a `w_execute_signed` relay.
@@ -268,11 +269,6 @@ pub struct ActProposal {
 }
 
 impl RelayOperation {
-    /// Whether this relay adds proposals.
-    pub fn is_add_proposals(&self) -> bool {
-        matches!(self, RelayOperation::AddProposals(_))
-    }
-
     /// Proposal ids being approved (`VoteApprove`), in order. Empty for add relays.
     pub fn vote_approve_ids(&self) -> Vec<u64> {
         match self {
@@ -285,27 +281,45 @@ impl RelayOperation {
         }
     }
 
-    /// Confidential `v1.signer` payload hashes referenced by the votes, in order. A
-    /// single relay can carry several (e.g. multiple confidential votes). Empty for
-    /// add relays.
-    pub fn confidential_payload_hashes(&self) -> Vec<String> {
+    /// The confidential `v1.signer` payload hash of each proposal being added,
+    /// in order; `None` for a proposal that signs nothing. Empty for votes.
+    pub fn new_proposal_payload_hashes(&self) -> Vec<Option<String>> {
         match self {
-            RelayOperation::Votes(votes) => votes
+            RelayOperation::AddProposals(proposals) => proposals
                 .iter()
-                .filter_map(|vote| {
-                    vote.kind
-                        .as_ref()
-                        .and_then(extract_v1_signer_hash_from_kind)
-                })
+                .map(|proposal| extract_v1_signer_hash_from_kind(&proposal.kind))
                 .collect(),
-            RelayOperation::AddProposals(_) => Vec::new(),
+            RelayOperation::Votes(_) => Vec::new(),
         }
     }
 
-    /// Like [`confidential_payload_hashes`](Self::confidential_payload_hashes) but
-    /// pairs each hash with the on-chain proposal id being voted on. The proposal
-    /// id lets the auto-submit path link and arm bulk-payment headers once the
-    /// vote lands. Empty for add relays.
+    /// Recipient payload hashes listed in the descriptions of the confidential
+    /// bulk proposals being added (proposals that sign via `v1.signer`).
+    /// Sizes the extra storage the sponsor fronts for them. Zero for votes.
+    pub fn confidential_bulk_hash_count(&self) -> usize {
+        let RelayOperation::AddProposals(proposals) = self else {
+            return 0;
+        };
+        proposals
+            .iter()
+            .filter(|proposal| extract_v1_signer_hash_from_kind(&proposal.kind).is_some())
+            .filter_map(|proposal| {
+                extract_from_description(&proposal.description, "Payload Hashes")
+            })
+            .map(|csv| {
+                csv.split(',')
+                    .filter(|hash| {
+                        let hash = hash.trim();
+                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Confidential `v1.signer` payload hashes referenced by the votes, in order,
+    /// each with the on-chain proposal id being voted on. A single relay can carry
+    /// several (e.g. multiple confidential votes). Empty for add relays.
     pub fn confidential_payloads_with_ids(&self) -> Vec<(String, u64)> {
         match self {
             RelayOperation::Votes(votes) => votes
@@ -372,7 +386,6 @@ fn parse_post_quantum(treasury_id: AccountId, raw: &[u8]) -> Result<ParsedRelay,
         (
             RelaySubmission::MetaTransaction(MetaRelay::PostQuantum {
                 sender_id: api_account(&signed.delegate_action.sender_id)?,
-                bytes: raw.to_vec(),
             }),
             calls,
         )
@@ -713,9 +726,49 @@ mod tests {
         ];
         let (operation, _, _) = validate_calls(&acc(TREASURY), calls).unwrap();
         assert_eq!(
-            operation.confidential_payload_hashes(),
-            vec!["aaaa".to_owned(), "bbbb".to_owned()]
+            operation.confidential_payloads_with_ids(),
+            vec![("aaaa".to_owned(), 1), ("bbbb".to_owned(), 2)]
         );
+    }
+
+    #[test]
+    fn counts_bulk_hashes_only_on_confidential_proposals() {
+        let signer_kind = json!({
+            "FunctionCall": {
+                "receiver_id": "v1.signer",
+                "actions": [{
+                    "method_name": "sign",
+                    "args": b64(&json!({ "request": { "payload_v2": { "Eddsa": "ab" } } })),
+                }]
+            }
+        });
+        let description = format!(
+            "* Proposal Action: confidential <br>* Payload Hashes: {},{}, not-a-hash ,{} <br>* Notes: x",
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(63),
+        );
+        let proposal = |kind: Value| ProposalInput {
+            description: description.clone(),
+            kind,
+        };
+
+        let bulk = RelayOperation::AddProposals(vec![proposal(signer_kind.clone())]);
+        assert_eq!(
+            bulk.confidential_bulk_hash_count(),
+            2,
+            "only valid hashes count"
+        );
+
+        let plain = RelayOperation::AddProposals(vec![proposal(json!("Vote"))]);
+        assert_eq!(
+            plain.confidential_bulk_hash_count(),
+            0,
+            "hashes in a non-confidential proposal earn no allowance"
+        );
+
+        let votes = RelayOperation::Votes(vec![]);
+        assert_eq!(votes.confidential_bulk_hash_count(), 0);
     }
 
     #[test]
@@ -798,13 +851,12 @@ mod tests {
 
         let parsed = parse_relay(acc(TREASURY), &raw).expect("ml-dsa relay parses");
         match parsed.submission {
-            RelaySubmission::MetaTransaction(MetaRelay::PostQuantum { sender_id, bytes }) => {
+            RelaySubmission::MetaTransaction(MetaRelay::PostQuantum { sender_id }) => {
                 assert_eq!(sender_id.as_str(), "user.near");
-                assert_eq!(bytes, raw);
             }
-            other => panic!("expected the original bytes, got {other:?}"),
+            other => panic!("expected a post-quantum relay, got {other:?}"),
         }
-        assert!(parsed.operation.is_add_proposals());
+        assert!(matches!(parsed.operation, RelayOperation::AddProposals(_)));
     }
 
     #[test]

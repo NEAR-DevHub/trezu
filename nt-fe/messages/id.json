@@ -47,6 +47,7 @@
         "generateReceipt": "Buat Resi PDF",
         "generatedOn": "Dibuat pada {date}",
         "receiptTitle": "Tanda terima No. {proposalId} · Dibayar pada <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "Tanda terima No. {proposalId} · Diterima pada <datePart>{date}</datePart>",
         "createYourTreasury": "Kelola treasury Anda sendiri",
         "createYourTreasuryDescription": "Tanpa deposit, tanpa biaya penyiapan. Buat treasury dalam hitungan detik.",
         "sender": "Pengirim",
@@ -725,7 +726,7 @@
             "received": "Diterima",
             "priceDifference": "Selisih Harga",
             "priceDifferenceTooltip": "Menunjukkan bagaimana nilai USD yang Anda terima dibandingkan dengan nilai USD yang Anda kirim.",
-            "slippageTolerance": "Toleransi Slippage",
+            "slippageTolerance": "Deviasi Harga yang Diizinkan",
             "estimatedTime": "Estimasi Waktu",
             "seconds": "{count} detik",
             "description": "Deskripsi",
@@ -785,12 +786,12 @@
             "send": "Kirim",
             "receive": "Terima",
             "rate": "Nilai Tukar",
-            "priceSlippageLimit": "Batas Slippage Harga",
-            "slippageTooltip": "Ini adalah batas slippage yang ditentukan untuk permintaan ini. Jika nilai tukar pasar berubah melampaui ambang ini selama eksekusi, permintaan akan otomatis gagal.",
+            "priceSlippageLimit": "Batas Deviasi Harga",
+            "slippageTooltip": "Ini adalah batas deviasi harga yang ditentukan untuk permintaan ini. Jika nilai tukar pasar berubah melampaui ambang ini selama eksekusi, permintaan akan otomatis gagal.",
             "estimatedTimeTooltip": "Estimasi waktu untuk swap dieksekusi setelah transaksi deposit dikonfirmasi.",
             "minReceive": "Min. Diterima",
             "minimumReceived": "Minimum Diterima",
-            "minReceiveTooltip": "Ini adalah jumlah minimum yang akan Anda terima dari pertukaran ini, berdasarkan batas slippage yang ditetapkan untuk permintaan.",
+            "minReceiveTooltip": "Ini adalah jumlah minimum yang akan Anda terima dari pertukaran ini, berdasarkan batas deviasi harga yang ditetapkan untuk permintaan.",
             "depositAddress": "Alamat Deposit",
             "depositAddressTooltip": "Alamat deposit 1Click tempat token akan dikirim untuk eksekusi swap lintas-rantai.",
             "quoteSignature": "Tanda Tangan Kuotasi",
@@ -1594,7 +1595,7 @@
         "heading": "Tukar",
         "sell": "Jual",
         "receive": "Terima",
-        "slippageTolerance": "Toleransi Slippage",
+        "slippageTolerance": "Deviasi Harga yang Diizinkan",
         "disabled": {
             "differentTokens": "Token harus berbeda",
             "enterAmount": "Masukkan jumlah untuk ditukar"
@@ -1610,7 +1611,7 @@
             "estimatedTimeTooltip": "Waktu perkiraan untuk menyelesaikan pertukaran.",
             "instant": "Instan",
             "minimumReceived": "Minimum Diterima",
-            "minimumReceivedTooltip": "Ini adalah jumlah minimum yang akan Anda terima dari pertukaran ini, berdasarkan batas slippage yang ditetapkan untuk permintaan.",
+            "minimumReceivedTooltip": "Ini adalah jumlah minimum yang akan Anda terima dari pertukaran ini, berdasarkan batas deviasi harga yang ditetapkan untuk permintaan.",
             "depositAddress": "Alamat Deposit",
             "depositAddressCopied": "Alamat deposit disalin",
             "quoteExpires": "Kuotasi Berakhir",
@@ -2268,11 +2269,11 @@
     },
     "exchangeSettings": {
         "title": "Pengaturan Pertukaran",
-        "slippageTolerance": "Toleransi Slippage",
+        "slippageTolerance": "Deviasi Harga yang Diizinkan",
         "custom": "Kustom",
         "customPlaceholder": "mis.: 2%",
-        "slippageRange": "Slippage harus antara 0,01% dan 100%",
-        "enterSlippage": "Silakan masukkan toleransi slippage",
+        "slippageRange": "Deviasi harga harus antara 0,01% dan 100%",
+        "enterSlippage": "Silakan masukkan deviasi harga yang diizinkan",
         "slippageHelp": "Jika harga berubah lebih dari persentase ini, transaksi akan dibatalkan untuk melindungi dana Anda.",
         "save": "Simpan"
     },
@@ -2398,7 +2399,7 @@
     "pageTours": {
         "paymentsBulk": "Buat beberapa pembayaran dalam satu alur",
         "paymentsPending": "Periksa pembayaran yang menunggu persetujuan",
-        "exchangeSettings": "Atur perubahan harga maksimum (slippage) yang Anda terima pada swap.",
+        "exchangeSettings": "Atur deviasi harga maksimum yang Anda terima pada swap.",
         "membersPending": "Lihat permintaan terkait anggota yang menunggu persetujuan",
         "guestSaveIntro": "Anda adalah tamu treasury ini. Anda hanya dapat melihat data.",
         "guestSaveAction": "Anda dapat menyimpan treasury tamu ini ke daftar treasury Anda.",
@@ -2447,7 +2448,9 @@
         "viewRequest": "Lihat Permintaan",
         "proposalRemoved": "Usulan Anda telah dihapus",
         "voteSubmitted": "Suara Anda telah dikirim",
-        "votesSubmitted": "Suara Anda telah dikirim"
+        "votesSubmitted": "Suara Anda telah dikirim",
+        "confirmingTransaction": "Mengonfirmasi transaksi Anda…",
+        "confirmingTransactionBody": "Jaringan sedang lambat. Anda bisa terus bekerja; kami akan memperbarui ini begitu transaksi dikonfirmasi."
     },
     "tokenInput": {
         "max": "MAX",
@@ -2668,6 +2671,18 @@
         "pendingJoinBanner": {
             "title": "Permintaan bergabung Anda sedang menunggu",
             "description": "Anda sudah dapat melihat treasury ini. Setelah anggota menyetujui Anda, Anda dapat membuat permintaan, memberikan suara, atau mengelola dana sesuai peran Anda."
+        },
+        "onboardAgent": {
+            "title": "Daftarkan agen Anda",
+            "description": "Siapkan agen Anda di Trezu.",
+            "close": "Tutup",
+            "copyPrompt": "Salin prompt untuk agen",
+            "copying": "Menyiapkan prompt…",
+            "copiedTitle": "Prompt disalin",
+            "copiedDescription": "Tempelkan ke agen Anda.",
+            "hiddenTitle": "Kartu disembunyikan",
+            "hiddenDescription": "Salin prompt kapan saja dari menu akun Anda.",
+            "inviteFailed": "Gagal membuat undangan untuk agen Anda. Silakan coba lagi."
         },
         "infoBox": {
             "title": "Dapatkan lebih banyak dari Trezu",
@@ -3008,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "Treasury tidak memiliki saldo yang cukup untuk pembayaran ini.",
+            "INSUFFICIENT_STORAGE": "Treasury tidak memiliki cukup NEAR untuk menyimpan permintaan ini on-chain. Tambahkan sedikit NEAR ke treasury lalu coba lagi.",
             "REQUEST_EXPIRED": "Permintaan ini kedaluwarsa sebelum disetujui.",
             "REQUEST_NOT_ACTIVE": "Permintaan ini tidak lagi terbuka untuk pemungutan suara.",
             "ALREADY_VOTED": "Anda sudah memberikan suara pada permintaan ini.",

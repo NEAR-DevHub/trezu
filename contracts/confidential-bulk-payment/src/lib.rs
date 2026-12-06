@@ -29,11 +29,32 @@ use crate::sputnik::{ProposalKind, SputnikProposal, ext_sputnik};
 const V1_SIGNER: &str = "v1.signer";
 const INTENTS: &str = "intents.near";
 
-pub const SIGN_GAS: Gas = Gas::from_tgas(8);
-pub const SIGN_CALLBACK_GAS: Gas = Gas::from_tgas(5);
+/// Static gas attached to each `v1.signer.sign`. v1.signer rejects calls with
+/// less than 15 TGas prepaid; unused gas is refunded, so headroom is cheap.
+pub const SIGN_GAS: Gas = Gas::from_tgas(20);
+/// `on_sign` reads and rewrites the whole `Activation` record, so its cost
+/// grows with the list (~75 KB at 500 signed hashes). Sized from the measured
+/// worst case (see `test_max_hash_activation_signs_all`).
+pub const SIGN_CALLBACK_GAS: Gas = Gas::from_tgas(20);
+/// Per-iteration cost of one `ping` dispatch (promise creation).
 pub const SIGN_RESERVE_GAS: Gas = Gas::from_tgas(5);
-pub const FETCH_PROPOSAL_GAS: Gas = Gas::from_tgas(5);
-pub const ACTIVATE_CALLBACK_GAS: Gas = Gas::from_tgas(8);
+/// Left unspent by `ping`'s loop for writing the (up to ~75 KB) activation
+/// record back at the end of the receipt.
+pub const PING_TAIL_GAS: Gas = Gas::from_tgas(15);
+/// Signs dispatched by the auto-ping that `activate` chains. Later batches
+/// come from caller-driven `ping`s.
+pub const INITIAL_PING_MAX_SIGNS: u32 = 10;
+/// sputnik `get_proposal` for a proposal whose description carries
+/// `MAX_HASHES_PER_ACTIVATION` hashes (~33 KB). Measured 5.3 TGas at 500.
+pub const FETCH_PROPOSAL_GAS: Gas = Gas::from_tgas(15);
+/// `on_get_proposal` for a full-size proposal: JSON-parse the proposal,
+/// split and validate every hash, store the list. Must not fail: a panic
+/// here would leave the activation stuck in `Loading`.
+pub const ACTIVATE_CALLBACK_GAS: Gas = Gas::from_tgas(20);
+/// Prepaid gas `activate` requires so the fetch and `on_get_proposal` get
+/// their full static budgets. Anyone can call `activate`; without this floor
+/// a caller could starve the callback and brick the activation.
+pub const MIN_ACTIVATE_GAS: Gas = Gas::from_tgas(50);
 pub const DERIVE_PUBKEY_GAS: Gas = Gas::from_tgas(5);
 pub const ADD_PUBKEY_GAS: Gas = Gas::from_tgas(5);
 pub const BOOTSTRAP_CALLBACK_GAS: Gas = Gas::from_tgas(5);
@@ -42,7 +63,7 @@ pub const BOOTSTRAP_CALLBACK_GAS: Gas = Gas::from_tgas(5);
 /// Promise's scheduling cost, and finishing the fn.
 pub const ON_GET_PROPOSAL_TAIL_GAS: Gas = Gas::from_tgas(10);
 
-pub const MAX_HASHES_PER_ACTIVATION: usize = 200;
+pub const MAX_HASHES_PER_ACTIVATION: usize = 500;
 const HASH_HEX_LEN: usize = 64;
 
 /// Worst-case bytes per `HashEntry` borsh-encoded, calibrated against
@@ -300,6 +321,14 @@ impl Contract {
             "bootstrap not Ready"
         );
 
+        require!(
+            env::prepaid_gas() >= MIN_ACTIVATE_GAS,
+            format!(
+                "activate needs at least {} TGas prepaid",
+                MIN_ACTIVATE_GAS.as_tgas()
+            )
+        );
+
         let pid: u64 = proposal_id.into();
 
         if let Some(existing) = self.activations.get(&pid) {
@@ -350,6 +379,9 @@ impl Contract {
         Some(
             ext_sputnik::ext(self.owner_dao.clone())
                 .with_static_gas(FETCH_PROPOSAL_GAS)
+                // Leftover gas goes to the callback, and from there to the
+                // chained auto-ping, rather than half of it to the fetch.
+                .with_unused_gas_weight(0)
                 .get_proposal(pid)
                 .then(
                     Self::ext(env::current_account_id())
@@ -470,7 +502,8 @@ impl Contract {
         activation.hashes = hashes;
 
         // All hashes malformed → no work to do, mark Done immediately.
-        if activation.unresolved == 0 {
+        let unresolved = activation.unresolved;
+        if unresolved == 0 {
             activation.status = ActivationStatus::Done;
         }
 
@@ -482,17 +515,38 @@ impl Contract {
             Promise::new(payer).transfer(refund).detach();
         }
 
-        // Chain the first ping so callers don't need a follow-up tx for the
-        // happy path. Forward all leftover prepaid gas (minus a small reserve
-        // for finishing this receipt) so a worker can size the dispatch batch
-        // by setting the `activate` tx gas.
+        if unresolved == 0 {
+            return None;
+        }
+
+        // Chain a first, small ping so callers don't need a follow-up tx for
+        // small batches. It is capped at INITIAL_PING_MAX_SIGNS; the rest
+        // come from caller-driven `ping`s. Skip it if there's too little gas
+        // left to dispatch even one sign.
         let remaining = env::prepaid_gas().saturating_sub(env::used_gas());
         let ping_gas = remaining.saturating_sub(ON_GET_PROPOSAL_TAIL_GAS);
+        if ping_gas < Self::min_ping_gas() {
+            return None;
+        }
         Some(
             Self::ext(env::current_account_id())
                 .with_static_gas(ping_gas)
-                .ping(proposal_id),
+                .ping(proposal_id, Some(INITIAL_PING_MAX_SIGNS)),
         )
+    }
+
+    /// Gas one dispatch reserves inside `ping`.
+    fn per_sign_gas() -> Gas {
+        SIGN_GAS
+            .saturating_add(SIGN_CALLBACK_GAS)
+            .saturating_add(SIGN_RESERVE_GAS)
+    }
+
+    /// Smallest prepaid gas with which `ping` can dispatch one sign.
+    fn min_ping_gas() -> Gas {
+        Self::per_sign_gas()
+            .saturating_add(PING_TAIL_GAS)
+            .saturating_add(Gas::from_tgas(5))
     }
 
     /// Drop a Loading activation and refund the full attached deposit.
@@ -514,11 +568,15 @@ impl Contract {
 
     // ── Ping (sign next batch of hashes) ────────────────────────────────────
 
-    /// Dispatch `sign` for as many Pending hashes as remaining gas allows.
-    /// Each dispatch installs a callback that flips the entry to `Signed` or
-    /// `SignFailed` based on the receipt outcome. Returns count dispatched.
-    pub fn ping(&mut self, proposal_id: U64) -> u32 {
+    /// Dispatch `sign` for Pending hashes until gas runs low or `max_signs`
+    /// have been dispatched (no cap when omitted). Each dispatch installs a
+    /// callback that flips the entry to `Signed` or `SignFailed`. Returns
+    /// count dispatched. Permissionless: it only signs hashes the DAO
+    /// approved, and every sign's gas is reserved up front out of this
+    /// receipt's prepaid gas, so a low-gas caller can't underfund one.
+    pub fn ping(&mut self, proposal_id: U64, max_signs: Option<u32>) -> u32 {
         let pid: u64 = proposal_id.into();
+        let max_signs = max_signs.unwrap_or(u32::MAX);
 
         let activation = self
             .activations
@@ -533,7 +591,7 @@ impl Contract {
         let total = activation.hashes.len() as u32;
         let mut dispatched: u32 = 0;
 
-        while cursor < total {
+        while cursor < total && dispatched < max_signs {
             let entry = &mut activation.hashes[cursor as usize];
 
             // Skip entries that aren't Pending (already Signing/Signed/Invalid/SignFailed).
@@ -542,10 +600,12 @@ impl Contract {
                 continue;
             }
 
-            let prepaid = env::prepaid_gas();
-            let used = env::used_gas();
-            let remaining = prepaid.saturating_sub(used);
-            if remaining < SIGN_GAS.saturating_add(SIGN_RESERVE_GAS) {
+            // Each dispatch reserves SIGN_GAS for the sign plus
+            // SIGN_CALLBACK_GAS for `on_sign`, both out of this receipt's
+            // prepaid gas; SIGN_RESERVE_GAS covers this iteration's own cost
+            // and PING_TAIL_GAS writing the activation back at the end.
+            let remaining = env::prepaid_gas().saturating_sub(env::used_gas());
+            if remaining < Self::per_sign_gas().saturating_add(PING_TAIL_GAS) {
                 break;
             }
 
@@ -626,6 +686,7 @@ impl Contract {
     /// Reset `SignFailed` entries back to `Pending` so a future `ping` will
     /// retry them. Permissionless. Also moves the activation back to `Ready`
     /// if it was `Done`, so the cursor will advance through retried entries.
+    /// Resetting all 500 burns ~6 TGas (see `test_retry_failed_resets_all_500`).
     pub fn retry_failed(&mut self, proposal_id: U64) -> u32 {
         let pid: u64 = proposal_id.into();
         let activation = self
@@ -900,5 +961,107 @@ mod tests {
         let act = c.activations.get(&9).unwrap();
         assert_eq!(act.hashes.len(), 2);
         assert_eq!(act.status, ActivationStatus::Ready { cursor: 0 });
+    }
+
+    fn loaded_contract(pid: u64, n: usize) -> Contract {
+        let mut c = make_contract();
+        let hashes: Vec<HashEntry> = (0..n)
+            .map(|i| HashEntry::from_raw(&format!("{:0>64x}", i + 1)))
+            .collect();
+        c.activations.insert(
+            pid,
+            Activation {
+                status: ActivationStatus::Ready { cursor: 0 },
+                hashes,
+                unresolved: n as u32,
+            },
+        );
+        c
+    }
+
+    #[test]
+    fn ping_respects_max_signs() {
+        let mut c = loaded_contract(1, 30);
+        testing_env!(
+            ctx("mydao.bulk-payment.near", "worker.near")
+                .prepaid_gas(Gas::from_tgas(1000))
+                .build()
+        );
+        assert_eq!(c.ping(U64::from(1), Some(10)), 10);
+        let act = c.activations.get(&1).unwrap();
+        assert_eq!(act.status, ActivationStatus::Ready { cursor: 10 });
+        let signing = act
+            .hashes
+            .iter()
+            .filter(|h| h.status == HashStatus::Signing)
+            .count();
+        assert_eq!(signing, 10);
+        // Next ping continues from the cursor.
+        assert_eq!(c.ping(U64::from(1), Some(5)), 5);
+        assert_eq!(
+            c.activations.get(&1).unwrap().status,
+            ActivationStatus::Ready { cursor: 15 }
+        );
+    }
+
+    #[test]
+    fn ping_without_limit_is_gas_bounded() {
+        let mut c = loaded_contract(2, 100);
+        testing_env!(
+            ctx("mydao.bulk-payment.near", "worker.near")
+                .prepaid_gas(Gas::from_tgas(300))
+                .build()
+        );
+        let n = c.ping(U64::from(2), None);
+        // 300 TGas / (20 + 20 + 5) TGas per sign, minus the tail reserve.
+        assert!(n > 0 && n < 7, "dispatched {n}");
+    }
+
+    #[test]
+    #[should_panic(expected = "activate needs at least")]
+    fn activate_requires_min_gas() {
+        let mut c = make_contract();
+        testing_env!(
+            ctx("mydao.bulk-payment.near", "anyone.near")
+                .prepaid_gas(MIN_ACTIVATE_GAS.saturating_sub(Gas::from_tgas(1)))
+                .attached_deposit(NearToken::from_near(5))
+                .build()
+        );
+        c.activate(U64::from(1));
+    }
+
+    #[test]
+    fn on_sign_and_retry_failed() {
+        let mut c = loaded_contract(3, 3);
+        testing_env!(
+            ctx("mydao.bulk-payment.near", "worker.near")
+                .prepaid_gas(Gas::from_tgas(1000))
+                .build()
+        );
+        assert_eq!(c.ping(U64::from(3), None), 3);
+        c.on_sign(
+            U64::from(3),
+            0,
+            Ok(SignatureResponse::Ed25519 {
+                signature: vec![7; 64],
+            }),
+        );
+        c.on_sign(U64::from(3), 1, Err(PromiseError::Failed));
+        // Duplicate callback is ignored.
+        c.on_sign(U64::from(3), 1, Err(PromiseError::Failed));
+        let act = c.activations.get(&3).unwrap();
+        assert!(matches!(act.hashes[0].status, HashStatus::Signed { .. }));
+        assert!(matches!(
+            act.hashes[1].status,
+            HashStatus::SignFailed { .. }
+        ));
+        assert_eq!(act.hashes[2].status, HashStatus::Signing);
+        assert_eq!(act.unresolved, 1);
+
+        assert_eq!(c.retry_failed(U64::from(3)), 1);
+        let act = c.activations.get(&3).unwrap();
+        assert_eq!(act.hashes[1].status, HashStatus::Pending);
+        assert_eq!(act.unresolved, 2);
+        assert_eq!(act.status, ActivationStatus::Ready { cursor: 1 });
     }
 }

@@ -497,6 +497,7 @@ export async function getProposals(
 export async function getProposal(
     daoId: string,
     proposalId: string,
+    timeoutMs?: number,
 ): Promise<Proposal | null> {
     if (!daoId || !proposalId) {
         return null;
@@ -506,6 +507,7 @@ export async function getProposal(
         const url = `${BACKEND_API_BASE}/proposal/${daoId}/${proposalId}`;
         const response = await axios.get<Proposal>(url, {
             withCredentials: true,
+            timeout: timeoutMs,
         });
         return normalizeProposalKind(response.data);
     } catch (error) {
@@ -644,11 +646,14 @@ export async function getProposalTransaction(
         if (isAxiosErrorWithStatus(error, 404)) {
             return null;
         }
+        // Anything else — e.g. 503 when NearBlocks rate-limits the backend —
+        // must reach the query so it retries instead of caching "no
+        // transaction".
         console.error(
             `Error getting transaction for proposal ${daoId}/${proposal.id}`,
             error,
         );
-        return null;
+        throw error;
     }
 }
 

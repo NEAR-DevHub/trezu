@@ -213,7 +213,6 @@ fn matches_tokens_filter(
     proposal: &Proposal,
     token: Option<&String>,
     token_not: Option<&String>,
-    bulk_payment_contract_id: &near_api::AccountId,
     treasury_id: &str,
 ) -> bool {
     // Confidential proposals: derive token from quote_metadata.
@@ -253,8 +252,7 @@ fn matches_tokens_filter(
         return token.is_none() && token_not.is_none();
     }
     // Check payments
-    if let Some(payment_info) = PaymentInfo::from_proposal(proposal, Some(bulk_payment_contract_id))
-    {
+    if let Some(payment_info) = PaymentInfo::from_proposal(proposal) {
         let token_to_check = if payment_info.token.is_empty() {
             "wrap.near"
         } else {
@@ -274,9 +272,7 @@ fn matches_tokens_filter(
         return token_matches_filter(token_to_check, token, token_not);
     }
 
-    if let Some(bulk_payment) =
-        BulkPayment::from_proposal_with_contract_id(proposal, bulk_payment_contract_id)
-    {
+    if let Some(bulk_payment) = BulkPayment::from_proposal(proposal) {
         let token_to_check = bulk_payment.token_id.as_str();
         return token_matches_filter(token_to_check, token, token_not);
     }
@@ -314,7 +310,6 @@ async fn matches_recipients_filter(
     recipients_not_set: &Option<HashSet<&str>>,
     cache: &Cache,
     network: &NetworkConfig,
-    bulk_payment_contract_id: &near_api::AccountId,
     treasury_id: &str,
 ) -> bool {
     // Confidential proposals: derive recipient from mapped payment/swap.
@@ -339,8 +334,7 @@ async fn matches_recipients_filter(
     }
 
     // Check payments
-    if let Some(payment_info) = PaymentInfo::from_proposal(proposal, Some(bulk_payment_contract_id))
-    {
+    if let Some(payment_info) = PaymentInfo::from_proposal(proposal) {
         if let Some(recipients) = recipients_set
             && !recipients.contains(payment_info.receiver.as_str())
         {
@@ -354,21 +348,20 @@ async fn matches_recipients_filter(
         return true; // Payment proposal matched recipients filter
     }
 
-    if let Some(bulk_payment) =
-        BulkPayment::from_proposal_with_contract_id(proposal, bulk_payment_contract_id)
-    {
-        // Fetch the batch payment list to get actual recipients
+    if let Some(bulk_payment) = BulkPayment::from_proposal(proposal) {
+        // Fetch the batch payment list to get actual recipients, from the
+        // contract the proposal called.
         let batch_id = bulk_payment.batch_id.clone();
+        let contract_id = bulk_payment.contract_id.clone();
         let cache_key = crate::utils::cache::CacheKey::new("batch-payment-recipients")
+            .with(&contract_id)
             .with(&batch_id)
             .build();
         let batch_result = cache
             .cached_contract_call(
                 crate::utils::cache::CacheTier::LongTerm,
                 cache_key,
-                async move {
-                    fetch_batch_payment_list(network, &batch_id, bulk_payment_contract_id).await
-                },
+                async move { fetch_batch_payment_list(network, &batch_id, &contract_id).await },
             )
             .await;
 
@@ -538,7 +531,6 @@ async fn matches_amount_filters(
     filters: &ProposalFilters,
     cache: &Cache,
     network: &NetworkConfig,
-    bulk_payment_contract_id: &near_api::AccountId,
     treasury_id: &str,
 ) -> bool {
     if filters.amount_equal.is_none()
@@ -579,8 +571,7 @@ async fn matches_amount_filters(
     }
 
     // Check payments
-    if let Some(payment_info) = PaymentInfo::from_proposal(proposal, Some(bulk_payment_contract_id))
-    {
+    if let Some(payment_info) = PaymentInfo::from_proposal(proposal) {
         return matches_payment_amount_filters(&payment_info, filters, cache, network).await;
     }
 
@@ -590,9 +581,7 @@ async fn matches_amount_filters(
     }
 
     // Check bulk payment
-    if let Some(bulk_payment) =
-        BulkPayment::from_proposal_with_contract_id(proposal, bulk_payment_contract_id)
-    {
+    if let Some(bulk_payment) = BulkPayment::from_proposal(proposal) {
         return matches_payment_amount_filters(
             &PaymentInfo {
                 receiver: "".to_string(),
@@ -825,7 +814,6 @@ fn matches_types_filter(
     proposal: &Proposal,
     types_set: &Option<HashSet<&str>>,
     types_not_set: &Option<HashSet<&str>>,
-    bulk_payment_contract_id: &near_api::AccountId,
     treasury_id: &str,
 ) -> bool {
     let confidential = ConfidentialRequestInfo::from_proposal(proposal, treasury_id);
@@ -844,8 +832,8 @@ fn matches_types_filter(
         "Confidential"
     } else if AssetExchangeInfo::from_proposal(proposal).is_some() {
         "Exchange"
-    } else if PaymentInfo::from_proposal(proposal, Some(bulk_payment_contract_id)).is_some()
-        || BulkPayment::from_proposal_with_contract_id(proposal, bulk_payment_contract_id).is_some()
+    } else if PaymentInfo::from_proposal(proposal).is_some()
+        || BulkPayment::from_proposal(proposal).is_some()
     {
         "Payments"
     } else if StakeDelegationInfo::from_proposal(proposal).is_some() {
@@ -900,7 +888,6 @@ impl ProposalFilters {
         policy: &Policy,
         cache: &Cache,
         network: &NetworkConfig,
-        bulk_payment_contract_id: &near_api::AccountId,
         treasury_id: &str,
     ) -> Result<Vec<Proposal>, Box<dyn std::error::Error>> {
         let types_set = to_str_hashset(&self.types);
@@ -960,13 +947,7 @@ impl ProposalFilters {
             let submission_time = proposal.submission_time.0;
 
             // Apply types filter
-            if !matches_types_filter(
-                &proposal,
-                &types_set,
-                &types_not_set,
-                bulk_payment_contract_id,
-                treasury_id,
-            ) {
+            if !matches_types_filter(&proposal, &types_set, &types_not_set, treasury_id) {
                 continue;
             }
 
@@ -1133,13 +1114,7 @@ impl ProposalFilters {
             // Smart filters - apply each filter independently across relevant proposal types
 
             // Apply tokens filter
-            if !matches_tokens_filter(
-                &proposal,
-                token,
-                token_not,
-                bulk_payment_contract_id,
-                treasury_id,
-            ) {
+            if !matches_tokens_filter(&proposal, token, token_not, treasury_id) {
                 continue;
             }
 
@@ -1150,7 +1125,6 @@ impl ProposalFilters {
                 &recipients_not_set,
                 cache,
                 network,
-                bulk_payment_contract_id,
                 treasury_id,
             )
             .await
@@ -1177,16 +1151,7 @@ impl ProposalFilters {
             }
 
             // Apply amount filters
-            if !matches_amount_filters(
-                &proposal,
-                self,
-                cache,
-                network,
-                bulk_payment_contract_id,
-                treasury_id,
-            )
-            .await
-            {
+            if !matches_amount_filters(&proposal, self, cache, network, treasury_id).await {
                 continue;
             }
 
@@ -1297,9 +1262,8 @@ mod tests {
     }
 
     fn matches(proposal: &Proposal, types: &[&str]) -> bool {
-        let bulk: near_api::AccountId = "bulkpayment.near".parse().unwrap();
         let set: HashSet<&str> = types.iter().copied().collect();
-        matches_types_filter(proposal, &Some(set), &None, &bulk, "dao.sputnik-dao.near")
+        matches_types_filter(proposal, &Some(set), &None, "dao.sputnik-dao.near")
     }
 
     fn verified(mut proposal: Proposal) -> Proposal {

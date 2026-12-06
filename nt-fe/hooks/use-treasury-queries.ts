@@ -25,6 +25,7 @@ import {
     SearchTokensParams,
     getRecentActivity,
     getRecentActivityRecipients,
+    getRecentActivityRow,
     getRecentActivitySenders,
     getConfidentialHistoryRefreshStatus,
     getExportHistory,
@@ -243,10 +244,12 @@ export function useProfile(accountId: string | null | undefined) {
 export function useBatchPayment(
     batchId: string | null | undefined,
     refetchInterval?: number | false,
+    /** Bulk-payment contract the proposal called (see BatchPaymentRequestData). */
+    contractId?: string,
 ) {
     return useQuery({
-        queryKey: ["batchPayment", batchId],
-        queryFn: () => getBatchPayment(batchId!),
+        queryKey: ["batchPayment", contractId, batchId],
+        queryFn: () => getBatchPayment(batchId!, contractId),
         enabled: !!batchId,
         staleTime: 1000 * 60 * 5, // 5 minutes (batch payment data doesn't change frequently once created)
         refetchInterval, // Enable interval refetching if provided
@@ -368,6 +371,17 @@ export function useRecentActivity(
         staleTime: 1000 * 5, // 5 seconds (activity changes frequently)
         retry: 3,
         retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 30_000),
+    });
+}
+
+export function useRecentActivityRow(
+    accountId: string | null | undefined,
+    id: number,
+) {
+    return useQuery({
+        queryKey: ["recentActivity", accountId, "row", id],
+        queryFn: () => (accountId ? getRecentActivityRow(accountId, id) : null),
+        enabled: !!accountId && Number.isSafeInteger(id),
     });
 }
 

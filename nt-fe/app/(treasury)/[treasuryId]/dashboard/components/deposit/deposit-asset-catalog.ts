@@ -159,6 +159,8 @@ export function buildNetworkBalanceMap(
     return balances;
 }
 
+export const OTHER_NEAR_NETWORK_ID = "other:near";
+
 function buildOtherAsset(otherAssetName: string): SelectOption {
     return {
         id: "other",
@@ -167,7 +169,7 @@ function buildOtherAsset(otherAssetName: string): SelectOption {
         gradient: "bg-brand-blue",
         networks: [
             {
-                id: "other:near",
+                id: OTHER_NEAR_NETWORK_ID,
                 name: "NEAR",
                 symbol: "Other",
                 chainIcons: NEAR_CHAIN_ICONS,

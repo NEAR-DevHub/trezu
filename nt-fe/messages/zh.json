@@ -47,6 +47,7 @@
         "generateReceipt": "生成 PDF 收据",
         "generatedOn": "于{date}生成",
         "receiptTitle": "收据编号 {proposalId} · 支付日期 <datePart>{date}</datePart>",
+        "receiveReceiptTitle": "收据编号 {proposalId} · 收款日期 <datePart>{date}</datePart>",
         "createYourTreasury": "运营你自己的金库",
         "createYourTreasuryDescription": "无需押金，无需设置费。几秒钟内创建金库。",
         "sender": "发送方",
@@ -725,7 +726,7 @@
             "received": "已接收",
             "priceDifference": "价差",
             "priceDifferenceTooltip": "显示你收到的 USD 价值与发送的 USD 价值如何比较。",
-            "slippageTolerance": "滑点容忍度",
+            "slippageTolerance": "允许的价格偏差",
             "estimatedTime": "预计时间",
             "seconds": "{count} 秒",
             "description": "描述",
@@ -785,12 +786,12 @@
             "send": "发送",
             "receive": "接收",
             "rate": "汇率",
-            "priceSlippageLimit": "价格滑点上限",
-            "slippageTooltip": "这是为此请求设定的滑点上限。如果在执行期间市场汇率变动超过此阈值,请求将自动失败。",
+            "priceSlippageLimit": "价格偏差上限",
+            "slippageTooltip": "这是为此请求设定的价格偏差上限。如果在执行期间市场汇率变动超过此阈值,请求将自动失败。",
             "estimatedTimeTooltip": "存款交易确认后,完成兑换所需的预计时间。",
             "minReceive": "最低接收",
             "minimumReceived": "最低接收量",
-            "minReceiveTooltip": "这是您将通过此次兑换至少收到的金额,基于为请求设定的滑点上限。",
+            "minReceiveTooltip": "这是您将通过此次兑换至少收到的金额,基于为请求设定的价格偏差上限。",
             "depositAddress": "存款地址",
             "depositAddressTooltip": "代币将被发送至此 1Click 存款地址以执行跨链兑换。",
             "quoteSignature": "报价签名",
@@ -1577,7 +1578,7 @@
         "heading": "兑换",
         "sell": "卖出",
         "receive": "接收",
-        "slippageTolerance": "滑点容忍度",
+        "slippageTolerance": "允许的价格偏差",
         "disabled": {
             "differentTokens": "代币必须不同",
             "enterAmount": "请输入要兑换的金额"
@@ -1593,7 +1594,7 @@
             "estimatedTimeTooltip": "完成兑换的大致时间。",
             "instant": "即时",
             "minimumReceived": "最低接收量",
-            "minimumReceivedTooltip": "这是您将通过此次兑换至少收到的金额,基于为请求设定的滑点上限。",
+            "minimumReceivedTooltip": "这是您将通过此次兑换至少收到的金额,基于为请求设定的价格偏差上限。",
             "depositAddress": "存款地址",
             "depositAddressCopied": "存款地址已复制",
             "quoteExpires": "报价过期时间",
@@ -2251,11 +2252,11 @@
     },
     "exchangeSettings": {
         "title": "兑换设置",
-        "slippageTolerance": "滑点容忍度",
+        "slippageTolerance": "允许的价格偏差",
         "custom": "自定义",
         "customPlaceholder": "例如:2%",
-        "slippageRange": "滑点必须介于 0.01% 和 100% 之间",
-        "enterSlippage": "请输入滑点容忍度",
+        "slippageRange": "价格偏差必须介于 0.01% 和 100% 之间",
+        "enterSlippage": "请输入允许的价格偏差",
         "slippageHelp": "如果价格变动超过此百分比,交易将被取消以保护您的资金。",
         "save": "保存"
     },
@@ -2381,7 +2382,7 @@
     "pageTours": {
         "paymentsBulk": "在一个流程中创建多笔付款",
         "paymentsPending": "查看等待批准的付款",
-        "exchangeSettings": "设置您在交换时可接受的最大价格变动（滑点）。",
+        "exchangeSettings": "设置您在交换时可接受的最大价格偏差。",
         "membersPending": "查看等待批准的成员相关请求",
         "guestSaveIntro": "您是此金库的访客。您只能查看数据。",
         "guestSaveAction": "您可以将此访客金库保存到您的金库列表。",
@@ -2430,7 +2431,9 @@
         "viewRequest": "查看请求",
         "proposalRemoved": "您的提案已被移除",
         "voteSubmitted": "您的投票已提交",
-        "votesSubmitted": "您的投票已提交"
+        "votesSubmitted": "您的投票已提交",
+        "confirmingTransaction": "正在确认您的交易…",
+        "confirmingTransactionBody": "网络目前较慢。您可以继续操作；交易一经确认，我们会立即更新。"
     },
     "tokenInput": {
         "max": "MAX",
@@ -2651,6 +2654,18 @@
         "pendingJoinBanner": {
             "title": "您的加入请求正在等待审批",
             "description": "您现在可以查看此金库。成员批准后，您将可以根据角色创建请求、投票或管理资金。"
+        },
+        "onboardAgent": {
+            "title": "接入你的智能体",
+            "description": "为你的智能体完成 Trezu 设置。",
+            "close": "关闭",
+            "copyPrompt": "复制智能体提示词",
+            "copying": "正在准备提示词…",
+            "copiedTitle": "提示词已复制",
+            "copiedDescription": "请粘贴到你的智能体中。",
+            "hiddenTitle": "卡片已隐藏",
+            "hiddenDescription": "你可以随时从账户菜单复制提示词。",
+            "inviteFailed": "无法为你的智能体创建邀请，请重试。"
         },
         "infoBox": {
             "title": "更好地利用 Trezu",
@@ -3008,6 +3023,7 @@
         },
         "reasons": {
             "INSUFFICIENT_BALANCE": "金库余额不足，无法完成此笔付款。",
+            "INSUFFICIENT_STORAGE": "金库的 NEAR 不足以在链上存储此请求。请向金库充值少量 NEAR 后重试。",
             "REQUEST_EXPIRED": "该请求在获批前已过期。",
             "REQUEST_NOT_ACTIVE": "该请求已不再开放投票。",
             "ALREADY_VOTED": "您已对该请求投过票。",

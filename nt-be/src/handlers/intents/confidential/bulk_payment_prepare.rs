@@ -23,6 +23,7 @@
 //! consume a batch-payment credit.
 
 use axum::{Json, extract::State, http::StatusCode};
+use futures::{StreamExt, TryStreamExt};
 use near_api::AccountId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,7 +36,14 @@ use crate::handlers::treasury::confidential_setup::derive_bulk_subaccount_id;
 use crate::utils::url::api_url_or_500;
 use crate::{AppState, auth::AuthUser};
 
-const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 25;
+/// Max recipients per confidential bulk payment: the contract's
+/// `MAX_HASHES_PER_ACTIVATION`.
+const MAX_RECIPIENTS_PER_BULK_PAYMENT: usize = 500;
+
+/// Max concurrent 1Click quote+generate-intent calls per prepare request.
+/// Matches the old 25-recipient cap, the most this endpoint ever fired in
+/// parallel, so larger lists don't hit 1Click with a bigger burst.
+const QUOTE_CONCURRENCY: usize = 25;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +135,19 @@ fn extract_leg_quote(quote_response: &Value, leg: &str) -> Result<LegQuote, (Sta
         amount_out: field("amountOut")?,
         amount_out_formatted: field("amountOutFormatted")?,
     })
+}
+
+fn format_deadline(deadline: chrono::DateTime<chrono::Utc>) -> String {
+    deadline.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// Deadline for recipient leg `index`: the DAO deadline moved `index` ms
+/// earlier. 1Click rejects identical quote requests ("Collision detected
+/// when saving a quote to DB"), and paying the same recipient the same
+/// amount twice in one list is legitimate, so every leg needs its own
+/// request. Moving earlier keeps every leg inside the proposal period.
+fn recipient_leg_deadline(deadline: chrono::DateTime<chrono::Utc>, index: usize) -> String {
+    format_deadline(deadline - chrono::Duration::milliseconds(index as i64))
 }
 
 /// Build a 1Click quote body for a recipient leg (sub → recipient).
@@ -258,13 +279,14 @@ async fn quote_and_generate(
         })?
         .clone();
 
-    let payload_hash = crate::handlers::relay::confidential::compute_nep413_hash(&payload)
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to compute NEP-413 payload hash".to_string(),
-            )
-        })?;
+    let payload_hash =
+        crate::handlers::intents::confidential::submitter::compute_nep413_hash(&payload)
+            .ok_or_else(|| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to compute NEP-413 payload hash".to_string(),
+                )
+            })?;
 
     Ok((payload_hash, quote_response, payload))
 }
@@ -427,10 +449,8 @@ pub async fn bulk_payment_prepare(
         crate::handlers::intents::confidential::refresh_bulk_dao_jwt(&state, &request.dao_id)
             .await?;
 
-    let deadline = quote_deadline_for_dao(&state, &dao_account)
-        .await?
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string();
+    let deadline_at = quote_deadline_for_dao(&state, &dao_account).await?;
+    let deadline = format_deadline(deadline_at);
     let slippage = request.slippage_tolerance.unwrap_or(100);
 
     let destination_asset: &str = if request.to_near_com {
@@ -445,34 +465,42 @@ pub async fn bulk_payment_prepare(
     };
 
     // ── Generate all legs in memory before touching the DB ──────────────
-    // Recipient legs are independent → run quote+generate in parallel.
-    // First failure short-circuits via try_join_all; nothing is persisted.
+    // Recipient legs are independent → run quote+generate concurrently,
+    // bounded by QUOTE_CONCURRENCY. `buffered` keeps request order so the
+    // hashes and quotes line up with `payments`. First failure
+    // short-circuits; nothing is persisted.
+    // Bodies are built up front so each future owns its data: futures that
+    // borrow `request.payments` through `buffered` fail axum's `Send`
+    // check (higher-ranked lifetime on the closure).
     let recipient_signer_id = sub_id_str.clone();
-    let recipient_futures = request.payments.iter().map(|payment| {
-        let state = state.clone();
-        let dao_id = request.dao_id.clone();
-        let origin = request.origin_asset.clone();
-        let dest = destination_asset.to_string();
-        let deadline = deadline.clone();
-        let sub_token = sub_token.clone();
-        let signer = recipient_signer_id.clone();
-        let to_near_com = request.to_near_com;
-        async move {
-            let body = build_recipient_quote_body(
+    let recipient_futures = request
+        .payments
+        .iter()
+        .enumerate()
+        .map(|(index, payment)| {
+            build_recipient_quote_body(
                 &state,
-                &dao_id,
+                &request.dao_id,
                 payment,
-                &origin,
-                &dest,
-                to_near_com,
-                &deadline,
+                &request.origin_asset,
+                destination_asset,
+                request.to_near_com,
+                &recipient_leg_deadline(deadline_at, index),
                 slippage,
-            );
-            quote_and_generate(&state, &sub_token, &body, &signer).await
-        }
-    });
-    let recipient_results: Vec<(String, Value, Value)> =
-        futures::future::try_join_all(recipient_futures).await?;
+            )
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|body| {
+            let state = state.clone();
+            let sub_token = sub_token.clone();
+            let signer = recipient_signer_id.clone();
+            async move { quote_and_generate(&state, &sub_token, &body, &signer).await }
+        });
+    let recipient_results: Vec<(String, Value, Value)> = futures::stream::iter(recipient_futures)
+        .buffered(QUOTE_CONCURRENCY)
+        .try_collect()
+        .await?;
 
     // +1 for the header leg appended below.
     let mut batch = LegBatch::with_capacity(recipient_results.len() + 1);
@@ -636,4 +664,81 @@ pub async fn bulk_payment_prepare(
         recipient_quotes,
         header_quote,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_RECIPIENTS_PER_BULK_PAYMENT, format_deadline, recipient_leg_deadline};
+    use crate::{
+        routes::create_routes,
+        utils::test_utils::{
+            DAO_ID, USER_ACCOUNT_ID, issue_auth_cookie, seed_policy_member, send, test_state,
+        },
+    };
+    use axum::http::StatusCode;
+    use serde_json::json;
+    use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn test_prepare_rejects_more_than_max_recipients(pool: PgPool) {
+        let state = test_state(pool.clone());
+        let app = create_routes(state.clone());
+        seed_policy_member(&pool, DAO_ID, USER_ACCOUNT_ID).await;
+        let cookie = issue_auth_cookie(&pool, &state, USER_ACCOUNT_ID).await;
+
+        let payments: Vec<_> = (0..=MAX_RECIPIENTS_PER_BULK_PAYMENT)
+            .map(|i| json!({ "recipient": format!("r{i}.near"), "amount": "1" }))
+            .collect();
+        let (status, body) = send(
+            app,
+            "POST",
+            "/api/confidential-intents/bulk-payment/prepare".to_string(),
+            &cookie,
+            Some(json!({
+                "daoId": DAO_ID,
+                "originAsset": "nep141:wrap.near",
+                "toNearCom": true,
+                "decimals": 24,
+                "payments": payments,
+            })),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "over the cap: {body}");
+        assert_eq!(
+            body, "Maximum number of recipients per bulk payment is 500",
+            "error names the confidential cap"
+        );
+        let persisted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM confidential_bulk_payments")
+            .fetch_one(&pool)
+            .await
+            .expect("count bulk payments");
+        assert_eq!(persisted, 0, "nothing persisted when over the cap");
+    }
+
+    #[test]
+    fn recipient_leg_deadlines_are_distinct_and_never_later() {
+        let base = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:00:00.000Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let deadlines: Vec<String> = (0..MAX_RECIPIENTS_PER_BULK_PAYMENT)
+            .map(|i| recipient_leg_deadline(base, i))
+            .collect();
+
+        assert_eq!(deadlines[0], format_deadline(base));
+        assert_eq!(deadlines[1], "2026-12-10T11:59:59.999Z");
+        assert_eq!(
+            deadlines
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            deadlines.len(),
+            "every leg gets its own deadline"
+        );
+        assert!(
+            deadlines
+                .iter()
+                .all(|d| d.as_str() <= deadlines[0].as_str())
+        );
+    }
 }

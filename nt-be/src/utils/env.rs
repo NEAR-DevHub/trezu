@@ -23,10 +23,12 @@ pub struct EnvVars {
     pub bulk_payment_contract_id: AccountId,
     pub fastnear_api_key: String,
     pub sputnik_dao_api_base: String,
-    pub bridge_rpc_url: String,
     pub ref_sdk_base_url: String,
     pub signer_key: SecretKey,
     pub signer_id: AccountId,
+    /// `SPONSOR_LANE_KEYS`: extra full-access keys of the sponsor account; each
+    /// one is a relay lane next to `SIGNER_KEY`.
+    pub sponsor_lane_keys: Vec<SecretKey>,
     pub bulk_payment_signer: SecretKey,
     pub disable_balance_monitoring: bool,
     /// How many times the confidential bulk processor resets `SignFailed`
@@ -115,6 +117,9 @@ fn parse_csv_set(key: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Where new bulk payments are created when `BULK_PAYMENT_CONTRACT_ID` is unset.
+pub const DEFAULT_BULK_PAYMENT_CONTRACT_ID: &str = "bulk-helper.near";
+
 impl Default for EnvVars {
     fn default() -> Self {
         Self {
@@ -123,8 +128,11 @@ impl Default for EnvVars {
             near_archival_rpc_url: std::env::var("NEAR_ARCHIVAL_RPC_URL")
                 .ok()
                 .filter(|s| !s.is_empty()),
+            // Where new bulk payments are created. The old `bulkpayment.near`
+            // factory is deprecated; proposals that called it are still read
+            // from it (see `BulkPayment::contract_id`).
             bulk_payment_contract_id: std::env::var("BULK_PAYMENT_CONTRACT_ID")
-                .unwrap_or_else(|_| "bulkpayment.near".to_string())
+                .unwrap_or_else(|_| DEFAULT_BULK_PAYMENT_CONTRACT_ID.to_string())
                 .parse()
                 .expect("Invalid BULK_PAYMENT_CONTRACT_ID"),
             bulk_payment_signer: std::env::var("BULK_PAYMENT_SIGNER")
@@ -139,8 +147,6 @@ impl Default for EnvVars {
                 .expect("FASTNEAR_API_KEY is not set"),
             sputnik_dao_api_base: std::env::var("SPUTNIK_DAO_API_BASE")
                 .unwrap_or_else(|_| "https://sputnik-indexer.fly.dev".to_string()),
-            bridge_rpc_url: std::env::var("BRIDGE_RPC_URL")
-                .unwrap_or_else(|_| "https://bridge.chaindefuser.com/rpc".to_string()),
             ref_sdk_base_url: std::env::var("REF_SDK_BASE_URL").unwrap_or_else(|_| {
                 "https://ref-sdk-test-cold-haze-1300-2.fly.dev/api".to_string()
             }),
@@ -152,6 +158,13 @@ impl Default for EnvVars {
                 .expect("SIGNER_ID is not set")
                 .parse()
                 .unwrap(),
+            sponsor_lane_keys: std::env::var("SPONSOR_LANE_KEYS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(|key| key.parse().expect("Invalid SPONSOR_LANE_KEYS entry"))
+                .collect(),
             disable_balance_monitoring: std::env::var("DISABLE_BALANCE_MONITORING")
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()

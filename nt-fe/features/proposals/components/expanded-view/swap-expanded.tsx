@@ -56,32 +56,36 @@ function IntentsSwapExpanded({ data, isExecuted = false }: SwapExpandedProps) {
         data.tokenOutAddress ||
         legacyTokensData?.tokenOut?.defuseAssetId ||
         data.tokenOut;
+    // The ledger's USD values land a while after execution; until then show
+    // the quote's.
     const shouldLoadQuoteUsd =
         isExecuted &&
         !!data.depositAddress &&
-        (data.amountInUsd === undefined || data.amountOutUsd === undefined);
-    const { data: quoteByDepositAddress } = useQuoteByDepositAddress(
-        data.depositAddress || null,
-        undefined,
-        shouldLoadQuoteUsd,
+        (data.amountInUsd == null || data.amountOutUsd == null);
+    const { data: quoteByDepositAddress, isLoading: isQuoteUsdLoading } =
+        useQuoteByDepositAddress(
+            data.depositAddress || null,
+            undefined,
+            shouldLoadQuoteUsd,
+        );
+    const usdOverride = (
+        ledgerUsd: number | null | undefined,
+        quoteUsd: string | null | undefined,
+    ) => {
+        if (ledgerUsd != null) return null;
+        if (isQuoteUsdLoading) return <Skeleton className="h-4 w-16" />;
+        return quoteUsd && !Number.isNaN(Number(quoteUsd)) ? (
+            <FormattedAmount kind="fiat" value={quoteUsd} />
+        ) : null;
+    };
+    const sourceAmountUsdOverride = usdOverride(
+        data.amountInUsd,
+        quoteByDepositAddress?.amountInUsd,
     );
-    const sourceAmountUsdRaw =
-        data.amountInUsd != null
-            ? String(data.amountInUsd)
-            : quoteByDepositAddress?.amountInUsd;
-    const destinationAmountUsdRaw =
-        data.amountOutUsd != null
-            ? String(data.amountOutUsd)
-            : quoteByDepositAddress?.amountOutUsd;
-    const sourceAmountUsdOverride =
-        sourceAmountUsdRaw && !Number.isNaN(Number(sourceAmountUsdRaw)) ? (
-            <FormattedAmount kind="fiat" value={sourceAmountUsdRaw} />
-        ) : null;
-    const destinationAmountUsdOverride =
-        destinationAmountUsdRaw &&
-        !Number.isNaN(Number(destinationAmountUsdRaw)) ? (
-            <FormattedAmount kind="fiat" value={destinationAmountUsdRaw} />
-        ) : null;
+    const destinationAmountUsdOverride = usdOverride(
+        data.amountOutUsd,
+        quoteByDepositAddress?.amountOutUsd,
+    );
     const { data: tokenInData, isLoading: isTokenInLoading } =
         useToken(finalTokenInId);
 
@@ -105,7 +109,9 @@ function IntentsSwapExpanded({ data, isExecuted = false }: SwapExpandedProps) {
             value: (
                 <Amount
                     amount={data.amountIn}
-                    showUSDValue={data.amountInUsd !== null}
+                    showUSDValue={
+                        data.amountInUsd != null || !!sourceAmountUsdOverride
+                    }
                     usdValue={data.amountInUsd ?? undefined}
                     showNetworkTooltip
                     tokenId={finalTokenInId}
@@ -118,7 +124,10 @@ function IntentsSwapExpanded({ data, isExecuted = false }: SwapExpandedProps) {
             value: (
                 <Amount
                     amountWithDecimals={data.amountOut}
-                    showUSDValue={data.amountOutUsd !== null}
+                    showUSDValue={
+                        data.amountOutUsd != null ||
+                        !!destinationAmountUsdOverride
+                    }
                     usdValue={data.amountOutUsd ?? undefined}
                     showNetworkTooltip
                     tokenId={finalTokenOutId}
