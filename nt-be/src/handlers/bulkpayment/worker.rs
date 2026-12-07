@@ -2,7 +2,9 @@ use crate::app_state::AppState;
 use near_api::{Contract, NearGas};
 use serde::Deserialize;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 const PAYOUT_BATCH_GAS: NearGas = NearGas::from_tgas(1000);
 
@@ -57,6 +59,16 @@ impl PaymentListView {
 
     fn has_processing_payments(&self) -> bool {
         self.payments.iter().any(|p| p.status.is_processing())
+    }
+
+    /// Row indices currently `Processing`.
+    fn processing_rows(&self) -> Vec<usize> {
+        self.payments
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.status.is_processing())
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn failed_payments_count(&self) -> usize {
@@ -138,6 +150,41 @@ async fn complete_pending_list(pool: &PgPool, list_id: &str) {
     }
 }
 
+/// How long the same rows may stay `Processing` before the worker raises
+/// `BulkPayoutStuckProcessing`. `on_payments_resolved` lands a few blocks after
+/// `payout_batch`, so rows this old mean its receipt failed.
+const STUCK_PROCESSING_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// Per list: the `Processing` rows last seen, since when, and whether the stuck
+/// event was already raised for them. In-memory: a restart only delays the alert.
+#[derive(Default)]
+struct ProcessingWatch(HashMap<String, (Vec<usize>, Instant, bool)>);
+
+impl ProcessingWatch {
+    /// Record the list's `Processing` rows; true once when the same rows have
+    /// stayed `Processing` for `after`.
+    fn observe(&mut self, list_id: &str, rows: Vec<usize>, now: Instant, after: Duration) -> bool {
+        if rows.is_empty() {
+            self.0.remove(list_id);
+            return false;
+        }
+        let entry = self
+            .0
+            .entry(list_id.to_owned())
+            .or_insert_with(|| (rows.clone(), now, false));
+        if entry.0 != rows {
+            *entry = (rows, now, false);
+        }
+        if !entry.2 && now.duration_since(entry.1) >= after {
+            entry.2 = true;
+            return true;
+        }
+        false
+    }
+}
+
+static PROCESSING_WATCH: LazyLock<Mutex<ProcessingWatch>> = LazyLock::new(Default::default);
+
 /// Query the bulk payment contract for pending payment lists and process them
 ///
 /// This function reads pending list IDs from the database, checks their on-chain
@@ -191,6 +238,22 @@ pub async fn query_and_process_pending_lists(
         match view_result {
             Ok(response) => {
                 let list = response.data;
+                let stuck = PROCESSING_WATCH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe(
+                        list_id,
+                        list.processing_rows(),
+                        Instant::now(),
+                        STUCK_PROCESSING_AFTER,
+                    );
+                if stuck {
+                    crate::error_event!(
+                        crate::error_event::ErrorCode::BulkPayoutStuckProcessing,
+                        list_id,
+                        error = "payment rows unchanged in Processing for 30+ min"
+                    );
+                }
                 if list.status.is_pending() {
                     tracing::debug!("List {} is still pending approval, skipping", list_id);
                     continue;
@@ -290,4 +353,36 @@ pub async fn query_and_process_pending_lists(
     }
 
     Ok(processed_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFTER: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn stuck_processing_fires_once_for_rows_that_never_change() {
+        let mut watch = ProcessingWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe("l", vec![1, 2], t0, AFTER));
+        assert!(!watch.observe("l", vec![1, 2], t0 + AFTER / 2, AFTER));
+        assert!(watch.observe("l", vec![1, 2], t0 + AFTER, AFTER));
+        assert!(
+            !watch.observe("l", vec![1, 2], t0 + AFTER * 5, AFTER),
+            "raised once per stuck set"
+        );
+    }
+
+    #[test]
+    fn new_processing_rows_restart_the_clock() {
+        // A long payout keeps some rows Processing, but never the same ones.
+        let mut watch = ProcessingWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe("l", vec![0], t0, AFTER));
+        assert!(!watch.observe("l", vec![1], t0 + AFTER, AFTER));
+        assert!(!watch.observe("l", vec![], t0 + AFTER * 2, AFTER));
+        assert!(!watch.observe("l", vec![2], t0 + AFTER * 3, AFTER));
+        assert!(watch.observe("l", vec![2], t0 + AFTER * 4, AFTER));
+    }
 }
