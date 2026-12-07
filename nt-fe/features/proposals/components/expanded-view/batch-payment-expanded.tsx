@@ -54,11 +54,16 @@ interface PaymentDisplayProps {
     destinationAssetId?: string;
 }
 
-const paymentStatusToText = (status: PaymentStatus): "Pending" | "Paid" => {
+const paymentStatusToText = (
+    status: PaymentStatus,
+): "Pending" | "Paid" | "Processing" | "Failed" => {
     if (typeof status === "string") {
         return status;
     }
-    return Object.keys(status)[0] as "Pending" | "Paid";
+    // `Paid` is the only object variant of `PaymentStatus` today; the type of
+    // `status` fails to compile here if another one is added.
+    status satisfies { Paid: { block_height: number } };
+    return "Paid";
 };
 
 function PaymentDisplay({
@@ -444,9 +449,10 @@ export function BatchPaymentRequestExpanded({
         isError,
     } = useBatchPayment(data.batchId, undefined, data.contractId);
 
-    const hasPendingPayments = batchData?.payments?.some(
-        (payment) => paymentStatusToText(payment.status) === "Pending",
-    );
+    const hasPendingPayments = batchData?.payments?.some((payment) => {
+        const status = paymentStatusToText(payment.status);
+        return status === "Pending" || status === "Processing";
+    });
 
     const shouldAutoRefetch = isExecuted && hasPendingPayments;
     const { data: liveBatchData } = useBatchPayment(

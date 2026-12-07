@@ -66,6 +66,19 @@ pub enum PaymentStatus {
     Paid {
         block_height: u64,
     },
+    /// The payment was sent and its result has not been resolved yet. Set by
+    /// `payout_batch`; moved to `Paid` or `Failed` by `on_payments_resolved`.
+    /// Never picked up by `payout_batch`.
+    ///
+    /// NOTE: new variants must stay appended (borsh enum tags are positional)
+    /// and must stay unit variants so they serialize as plain JSON strings,
+    /// which older readers (nt-be, nt-fe) tolerate.
+    Processing,
+    /// The payment did not go through (the promise failed, or `intents.near`
+    /// withdrew less than the full amount) and the funds stayed with this
+    /// contract. Use `retry_failed_payments` to make the rows eligible for
+    /// payout again.
+    Failed,
 }
 
 #[near(serializers = [json, borsh])]
@@ -161,6 +174,46 @@ fn build_ft_transfer_args(recipient: &str, amount: U128) -> String {
         "amount": amount,
     })
     .to_string()
+}
+
+/// Gas attached to each `ft_withdraw` / `ft_transfer` call.
+const TOKEN_CALL_GAS: Gas = Gas::from_tgas(50);
+
+// Callback gas, measured on testnet (native lists, `on_payments_resolved` gas
+// burnt): 2 rows 1.68 TGas, 20 rows 2.12 TGas, 60 rows 3.10 TGas, i.e. about
+// 1.6 TGas + 0.025 TGas per row. The constants below keep a margin of 6-8x
+// (longer external addresses, intents results to parse). The callback also
+// receives any gas left over by `payout_batch`, so this is a floor.
+
+/// Fixed part of the gas reserved for `on_payments_resolved`.
+const RESOLVE_CALLBACK_BASE_GAS: Gas = Gas::from_tgas(10);
+
+/// Gas reserved for `on_payments_resolved` per row it loads (the whole list)
+/// and per payment it resolves.
+const RESOLVE_CALLBACK_GAS_PER_ROW: Gas = Gas::from_gas(100_000_000_000); // 0.1 TGas
+
+/// Most payments one `payout_batch` call sends. One callback joins the promises
+/// of the whole batch, and the NEAR runtime allows a receipt at most 128 input
+/// data dependencies (`The number of input data dependencies N exceeds the
+/// limit 128`), so the batch must stay below that whatever gas is attached.
+const MAX_PAYMENTS_PER_BATCH: u64 = 100;
+const _: () = assert!(MAX_PAYMENTS_PER_BATCH < 128);
+
+/// Gas the runtime charges up front for each cross-contract call on top of the
+/// gas attached to it (receipt creation + function call base cost). Counted in
+/// `env::used_gas()` but not in the attached gas, so each call needs it spare.
+const CROSS_CONTRACT_CALL_FEE_GAS: Gas = Gas::from_tgas(5);
+
+/// Upper bound on a payment promise's return value that the callback will read.
+/// `ft_withdraw` returns a JSON-quoted `U128` (at most ~42 bytes); `ft_transfer`
+/// and native transfers return nothing.
+const MAX_PAYMENT_RESULT_LEN: usize = 128;
+
+/// Gas to reserve for `on_payments_resolved` on a list with `num_records` rows
+/// when it resolves a batch of `batch_len` payments.
+fn resolve_callback_gas(num_records: usize, batch_len: u64) -> Gas {
+    let rows = (num_records as u64).saturating_add(batch_len);
+    RESOLVE_CALLBACK_BASE_GAS.saturating_add(RESOLVE_CALLBACK_GAS_PER_ROW.saturating_mul(rows))
 }
 
 #[near]
@@ -306,15 +359,15 @@ impl BulkPaymentContract {
         let caller = env::predecessor_account_id();
 
         // Determine the effective submitter
-        let submitter = if let Some(ref sid) = submitter_id {
+        let submitter = if let Some(sid) = submitter_id {
             // Only the contract account can submit on behalf of another account
             require!(
                 caller == env::current_account_id(),
                 "Only the contract account can submit on behalf of another account"
             );
-            sid.clone()
+            sid
         } else {
-            caller.clone()
+            caller
         };
 
         // Verify storage credits for the submitter
@@ -460,6 +513,12 @@ impl BulkPaymentContract {
     ///
     /// Worker should call with 300 TGas for maximum throughput.
     ///
+    /// # Payment confirmation
+    /// A row is not marked `Paid` when its payment is sent: it becomes
+    /// `Processing`, and one `on_payments_resolved` callback per call resolves
+    /// every row of the batch to `Paid` or `Failed` from the result of its
+    /// promise (a failed or refunded payment must not show as paid). The
+    /// callback's gas is reserved in the per-payment gas check.
     /// PoA bridge lists (`nep141:<chain>-<address>.omft.near`) are paid one row per
     /// call whatever the gas: the bridge only records the first withdrawal of a
     /// NEAR transaction, so a transaction must carry exactly one.
@@ -494,13 +553,13 @@ impl BulkPaymentContract {
         // Determine gas needed per payment based on token type
         let gas_per_payment: Gas = if list.token_id.starts_with("nep141:") {
             // NEAR Intents: ft_withdraw cross-contract call
-            Gas::from_tgas(50)
+            TOKEN_CALL_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
         } else if is_native_token(&list.token_id) {
             // Native NEAR: minimal gas per transfer
             Gas::from_tgas(3)
         } else {
             // NEP-141 FT: ft_transfer cross-contract call
-            Gas::from_tgas(50)
+            TOKEN_CALL_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
         };
 
         // Reserve gas for final operations (storing list, logging)
@@ -519,22 +578,40 @@ impl BulkPaymentContract {
 
         let mut processed: u64 = 0;
         let mut first_pending_found = false;
+        // `list.payments` is mutably borrowed by the loop below.
+        let list_payments_len = list.payments.len();
+        let block_height = env::block_height();
 
-        for payment in list.payments.iter_mut() {
+        // Promises of this batch (joined and resolved by one callback), with the
+        // row index each one belongs to.
+        let mut batch: Vec<Promise> = Vec::new();
+        let mut batch_indices: Vec<u64> = Vec::new();
+
+        for (index, payment) in list.payments.iter_mut().enumerate() {
             if matches!(payment.status, PaymentStatus::Pending) {
-                // Check if we have enough gas for this payment
-                let gas_remaining = env::prepaid_gas()
-                    .as_gas()
-                    .saturating_sub(env::used_gas().as_gas());
+                if processed >= MAX_PAYMENTS_PER_BATCH {
+                    // The callback can't join more promises than this.
+                    break;
+                }
 
-                if gas_remaining < gas_per_payment.as_gas() + gas_reserve.as_gas() {
+                // Check if we have enough gas for this payment, plus the callback
+                // that will resolve it together with the rest of the batch
+                // The promises of the batch are only created after the loop, so
+                // `used_gas()` does not include their gas yet: count it here.
+                let gas_remaining = env::prepaid_gas()
+                    .saturating_sub(env::used_gas())
+                    .saturating_sub(gas_per_payment.saturating_mul(processed));
+                let gas_needed = gas_per_payment
+                    .saturating_add(resolve_callback_gas(list_payments_len, processed + 1))
+                    .saturating_add(gas_reserve);
+
+                if gas_remaining < gas_needed {
                     // Not enough gas for another payment
                     if !first_pending_found {
                         // Haven't processed any payments yet - panic
                         env::panic_str(&format!(
-                            "Insufficient gas to process payments. Need at least {} TGas, have {} TGas remaining",
-                            (gas_per_payment.as_gas() + gas_reserve.as_gas()) / 1_000_000_000_000,
-                            gas_remaining / 1_000_000_000_000
+                            "Insufficient gas to process payments. Need at least {}, have {} remaining",
+                            gas_needed, gas_remaining
                         ));
                     }
                     // Already processed some, stop and let caller call again
@@ -555,22 +632,21 @@ impl BulkPaymentContract {
                         is_poa_token(token_contract),
                     );
 
-                    Promise::new(INTENTS_CONTRACT_ID.into())
-                        .function_call(
-                            "ft_withdraw".to_string(),
-                            args_json.into_bytes(),
-                            NearToken::from_yoctonear(1),
-                            Gas::from_tgas(50),
-                        )
-                        .detach();
+                    batch.push(Promise::new(INTENTS_CONTRACT_ID.into()).function_call(
+                        "ft_withdraw".to_string(),
+                        args_json.into_bytes(),
+                        NearToken::from_yoctonear(1),
+                        TOKEN_CALL_GAS,
+                    ));
                 } else if is_native_token(&list.token_id) {
                     // Native NEAR transfer — recipient must be a valid NEAR AccountId
                     let recipient: AccountId = payment.recipient.parse().unwrap_or_else(|_| {
                         env::panic_str("Invalid NEAR account ID for native transfer")
                     });
-                    Promise::new(recipient)
-                        .transfer(NearToken::from_yoctonear(payment.amount.0))
-                        .detach();
+                    batch.push(
+                        Promise::new(recipient)
+                            .transfer(NearToken::from_yoctonear(payment.amount.0)),
+                    );
                 } else {
                     // NEP-141 fungible token transfer
                     let token_account: AccountId = list
@@ -580,26 +656,35 @@ impl BulkPaymentContract {
 
                     let args = build_ft_transfer_args(&payment.recipient, payment.amount);
 
-                    Promise::new(token_account)
-                        .function_call(
-                            "ft_transfer".to_string(),
-                            args.into_bytes(),
-                            NearToken::from_yoctonear(1),
-                            Gas::from_tgas(50),
-                        )
-                        .detach();
+                    batch.push(Promise::new(token_account).function_call(
+                        "ft_transfer".to_string(),
+                        args.into_bytes(),
+                        NearToken::from_yoctonear(1),
+                        TOKEN_CALL_GAS,
+                    ));
                 }
 
-                // Mark as Paid with current block height
-                payment.status = PaymentStatus::Paid {
-                    block_height: env::block_height(),
-                };
+                // Not `Paid` yet: `on_payments_resolved` decides from the
+                // promise result, so a failed payment never shows as paid.
+                payment.status = PaymentStatus::Processing;
+                batch_indices.push(index as u64);
                 processed += 1;
 
                 if one_withdrawal_per_call {
                     break;
                 }
             }
+        }
+
+        // One callback resolves the whole batch (it loads the list only once).
+        if let Some(joined) = batch.into_iter().reduce(Promise::and) {
+            joined
+                .then(
+                    Self::ext(env::current_account_id())
+                        .with_static_gas(resolve_callback_gas(list_payments_len, processed))
+                        .on_payments_resolved(list_id.clone(), batch_indices, block_height),
+                )
+                .detach();
         }
 
         // Update the list
@@ -620,6 +705,87 @@ impl BulkPaymentContract {
         );
 
         remaining_pending
+    }
+
+    /// Resolve the payments sent by one `payout_batch` call.
+    ///
+    /// The promise results arrive in the same order as `indices`:
+    /// - NEAR Intents (`nep141:` lists): `intents.near::ft_withdraw` returns the
+    ///   amount actually withdrawn, the full amount on success and less
+    ///   (possibly 0) when the token transfer failed and was refunded.
+    /// - Native NEAR and NEP-141 `ft_transfer`: success is a successful promise.
+    ///
+    /// A row becomes `Paid` (keeping the block height of the `payout_batch`
+    /// receipt, so the transaction lookup keeps working) only on success;
+    /// anything else makes it `Failed`.
+    ///
+    /// Idempotent: rows that are not `Processing` are left untouched.
+    #[private]
+    pub fn on_payments_resolved(&mut self, list_id: ListId, indices: Vec<u64>, block_height: u64) {
+        let Some(list) = self.payment_lists.get_mut(&list_id) else {
+            log!("Payment results for unknown list {}", list_id);
+            return;
+        };
+        let is_intents_list = list.token_id.starts_with("nep141:");
+
+        for (position, index) in indices.into_iter().enumerate() {
+            let Some(payment) = list.payments.get_mut(index as usize) else {
+                continue;
+            };
+            if !matches!(payment.status, PaymentStatus::Processing) {
+                continue;
+            }
+
+            let result = env::promise_result_checked(position as u64, MAX_PAYMENT_RESULT_LEN);
+            let succeeded = match &result {
+                Ok(bytes) if is_intents_list => near_sdk::serde_json::from_slice::<U128>(bytes)
+                    .is_ok_and(|withdrawn| withdrawn == payment.amount),
+                Ok(_) => true,
+                Err(_) => false,
+            };
+
+            if succeeded {
+                payment.status = PaymentStatus::Paid { block_height };
+            } else {
+                payment.status = PaymentStatus::Failed;
+                log!(
+                    "Payment {} of list {} failed: expected {}, result {:?}",
+                    index,
+                    list_id,
+                    payment.amount.0,
+                    result
+                );
+            }
+        }
+    }
+
+    /// Make every `Failed` row of an approved list `Pending` again, so that
+    /// `payout_batch` sends it again. Returns the number of rows reset.
+    ///
+    /// Public like `payout_batch`: it can only re-send a row to its original
+    /// recipient, and a failed payment's funds stayed with this contract. A row
+    /// that fails for a permanent reason (e.g. a NEAR account that does not
+    /// exist) will fail again. The caller must still re-queue the list for the
+    /// worker.
+    pub fn retry_failed_payments(&mut self, list_id: ListId) -> u64 {
+        let list = self
+            .payment_lists
+            .get_mut(&list_id)
+            .expect("Payment list not found");
+        require!(
+            matches!(list.status, ListStatus::Approved),
+            "List must be Approved to retry payments"
+        );
+
+        let mut reset: u64 = 0;
+        for payment in list.payments.iter_mut() {
+            if matches!(payment.status, PaymentStatus::Failed) {
+                payment.status = PaymentStatus::Pending;
+                reset += 1;
+            }
+        }
+        log!("Reset {} failed payments of list {}", reset, list_id);
+        reset
     }
 
     /// Reject a payment list (only allowed before approval)
@@ -822,7 +988,7 @@ impl BulkPaymentContract {
 
         let init_args = json!({ "owner_dao": dao_id }).to_string().into_bytes();
 
-        let create = Promise::new(sub.clone())
+        let create = Promise::new(sub)
             .create_account()
             .transfer(attached)
             .use_global_contract(code_hash)
@@ -930,7 +1096,7 @@ impl MultiTokenReceiver for BulkPaymentContract {
         let list_id: ListId = msg;
 
         require!(
-            BulkPaymentContract::validate_list_id(&list_id),
+            Self::validate_list_id(&list_id),
             "msg must be a valid list_id (64-character hex string)"
         );
 
@@ -1007,7 +1173,7 @@ impl MultiTokenReceiver for BulkPaymentContract {
 mod tests {
     use super::*;
     use near_sdk::test_utils::{VMContextBuilder, accounts};
-    use near_sdk::testing_env;
+    use near_sdk::{PromiseResult, testing_env};
 
     fn get_context(predecessor: AccountId) -> VMContextBuilder {
         let mut builder = VMContextBuilder::new();
@@ -1864,6 +2030,8 @@ mod tests {
         assert_eq!(poa.as_object().unwrap().len(), 4);
     }
 
+    // ---- Issue #1924: rows are Paid only after the payment succeeded ----
+
     const POA_TOKEN: &str = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
     const INTENTS_NEAR_TOKEN: &str = "nep141:usdt.tether-token.near";
 
@@ -1871,6 +2039,8 @@ mod tests {
     fn contract_with_approved_list(token_id: &str, n: usize) -> (BulkPaymentContract, ListId) {
         let mut contract = BulkPaymentContract::default();
         let list_id = test_list_id("payout");
+        // Native / NEP-141 recipients must be NEAR accounts; PoA recipients are
+        // external-chain addresses.
         let external = token_id == POA_TOKEN;
         contract.payment_lists.insert(
             list_id.clone(),
@@ -1895,6 +2065,21 @@ mod tests {
         (contract, list_id)
     }
 
+    fn payout_context() -> VMContextBuilder {
+        let mut context = get_context(accounts(0));
+        context.prepaid_gas(Gas::from_tgas(1000));
+        context
+    }
+
+    fn statuses(contract: &BulkPaymentContract, list_id: &ListId) -> Vec<PaymentStatus> {
+        contract
+            .view_list(list_id.clone())
+            .payments
+            .into_iter()
+            .map(|p| p.status)
+            .collect()
+    }
+
     /// Number of created receipts that call `method`.
     fn count_calls(method: &[u8]) -> usize {
         near_sdk::test_utils::get_created_receipts()
@@ -1906,6 +2091,172 @@ mod tests {
                 })
             })
             .count()
+    }
+
+    #[test]
+    fn payout_leaves_every_row_processing_until_resolved() {
+        // PoA lists send one row per call (see
+        // `poa_list_sends_one_withdrawal_per_call_whatever_the_gas`).
+        for (token, sent_method) in [
+            (INTENTS_NEAR_TOKEN, Some(&b"ft_withdraw"[..])),
+            (FT_TOKEN, Some(&b"ft_transfer"[..])),
+            ("native", None),
+        ] {
+            testing_env!(payout_context().build());
+            let (mut contract, list_id) = contract_with_approved_list(token, 3);
+
+            assert_eq!(contract.payout_batch(list_id.clone()), 0, "{token}");
+            assert!(
+                statuses(&contract, &list_id)
+                    .iter()
+                    .all(|s| matches!(s, PaymentStatus::Processing)),
+                "nothing is Paid just because the payment was sent: {token}"
+            );
+            if let Some(method) = sent_method {
+                assert_eq!(count_calls(method), 3, "{token}");
+            }
+            // One callback resolves the whole batch.
+            assert_eq!(count_calls(b"on_payments_resolved"), 1, "{token}");
+
+            // Processing rows are never sent again.
+            let before = near_sdk::test_utils::get_created_receipts().len();
+            assert_eq!(contract.payout_batch(list_id), 0);
+            assert_eq!(near_sdk::test_utils::get_created_receipts().len(), before);
+        }
+    }
+
+    #[test]
+    fn payout_batch_never_joins_more_promises_than_the_runtime_allows() {
+        // The runtime rejects a receipt with more than 128 input data
+        // dependencies, so a batch is capped however much gas is attached.
+        // (Native only: FT rows each attach 50 TGas, so gas limits them first.)
+        // Free fees and raised limits: the mock's per-receipt fees and gas limits
+        // would otherwise reject 100 receipts before the cap is reached.
+        let mut vm_config = near_sdk::test_vm_config();
+        vm_config.limit_config.max_total_prepaid_gas = vm_config
+            .limit_config
+            .max_total_prepaid_gas
+            .checked_mul(1000)
+            .unwrap();
+        vm_config.limit_config.max_gas_burnt = vm_config
+            .limit_config
+            .max_gas_burnt
+            .checked_mul(1000)
+            .unwrap();
+        testing_env!(
+            payout_context().build(),
+            vm_config,
+            near_sdk::RuntimeFeesConfig::free(),
+            Default::default(),
+            Default::default()
+        );
+        let (mut contract, list_id) = contract_with_approved_list("native", 130);
+
+        assert_eq!(contract.payout_batch(list_id.clone()), 30);
+        let processing = statuses(&contract, &list_id)
+            .iter()
+            .filter(|s| matches!(s, PaymentStatus::Processing))
+            .count();
+        assert_eq!(processing as u64, MAX_PAYMENTS_PER_BATCH);
+    }
+
+    #[test]
+    #[should_panic(expected = "Insufficient gas")]
+    fn payout_needs_gas_for_the_callback() {
+        let mut context = get_context(accounts(0));
+        // Enough for ft_withdraw + reserve, not for the callback of a 1000-row list.
+        context.prepaid_gas(Gas::from_tgas(100));
+        testing_env!(context.build());
+        let (mut contract, list_id) = contract_with_approved_list(POA_TOKEN, 1000);
+        contract.payout_batch(list_id);
+    }
+
+    /// Runs the callback as the contract itself, with the given promise results
+    /// (one per row, in row order).
+    fn resolve(contract: &mut BulkPaymentContract, list_id: &ListId, results: Vec<PromiseResult>) {
+        let n = results.len() as u64;
+        let mut context = get_context(accounts(0));
+        context.current_account_id(accounts(0));
+        testing_env!(
+            context.build(),
+            near_sdk::test_vm_config(),
+            near_sdk::RuntimeFeesConfig::test(),
+            Default::default(),
+            results
+        );
+        contract.on_payments_resolved(list_id.clone(), (0..n).collect(), 123);
+    }
+
+    /// A list of `n` rows of `token` that `payout_batch` already sent.
+    fn processing_contract(token: &str, n: usize) -> (BulkPaymentContract, ListId) {
+        testing_env!(payout_context().build());
+        let (mut contract, list_id) = contract_with_approved_list(token, n);
+        contract.payout_batch(list_id.clone());
+        (contract, list_id)
+    }
+
+    fn withdrawn(amount: u128) -> PromiseResult {
+        PromiseResult::Successful(format!("\"{amount}\"").into_bytes())
+    }
+
+    #[test]
+    fn full_withdrawal_marks_row_paid_with_original_block_height() {
+        let (mut contract, list_id) = processing_contract(POA_TOKEN, 1);
+        resolve(&mut contract, &list_id, vec![withdrawn(10_000)]);
+        assert!(matches!(
+            statuses(&contract, &list_id)[0],
+            PaymentStatus::Paid { block_height: 123 }
+        ));
+    }
+
+    #[test]
+    fn refunded_partial_or_failed_withdrawal_marks_row_failed() {
+        for result in [
+            withdrawn(0),
+            withdrawn(9_999),
+            PromiseResult::Successful(b"not json".to_vec()),
+            PromiseResult::Successful(Vec::new()),
+            PromiseResult::Failed,
+        ] {
+            let (mut contract, list_id) = processing_contract(INTENTS_NEAR_TOKEN, 1);
+            resolve(&mut contract, &list_id, vec![result]);
+            assert!(matches!(
+                statuses(&contract, &list_id)[0],
+                PaymentStatus::Failed
+            ));
+        }
+    }
+
+    #[test]
+    fn rows_of_one_batch_are_resolved_independently() {
+        let (mut contract, list_id) = processing_contract(INTENTS_NEAR_TOKEN, 3);
+        resolve(
+            &mut contract,
+            &list_id,
+            vec![withdrawn(10_000), PromiseResult::Failed, withdrawn(10_000)],
+        );
+        let s = statuses(&contract, &list_id);
+        assert!(matches!(s[0], PaymentStatus::Paid { .. }));
+        assert!(matches!(s[1], PaymentStatus::Failed));
+        assert!(matches!(s[2], PaymentStatus::Paid { .. }));
+    }
+
+    #[test]
+    fn native_and_ft_transfers_are_paid_only_when_the_promise_succeeded() {
+        for token in ["native", FT_TOKEN] {
+            let (mut contract, list_id) = processing_contract(token, 2);
+            resolve(
+                &mut contract,
+                &list_id,
+                vec![PromiseResult::Successful(Vec::new()), PromiseResult::Failed],
+            );
+            let s = statuses(&contract, &list_id);
+            assert!(
+                matches!(s[0], PaymentStatus::Paid { block_height: 123 }),
+                "{token}"
+            );
+            assert!(matches!(s[1], PaymentStatus::Failed), "{token}");
+        }
     }
 
     fn pending_rows(contract: &BulkPaymentContract, list_id: &ListId) -> usize {
@@ -1938,6 +2289,31 @@ mod tests {
                 expected_remaining as usize
             );
         }
+    }
+
+    #[test]
+    fn resolving_twice_does_not_change_a_resolved_row() {
+        let (mut contract, list_id) = processing_contract(POA_TOKEN, 1);
+        resolve(&mut contract, &list_id, vec![withdrawn(10_000)]);
+        resolve(&mut contract, &list_id, vec![PromiseResult::Failed]);
+        assert!(matches!(
+            statuses(&contract, &list_id)[0],
+            PaymentStatus::Paid { .. }
+        ));
+    }
+
+    #[test]
+    fn retry_failed_payments_makes_failed_rows_pending_again() {
+        let (mut contract, list_id) = processing_contract(POA_TOKEN, 1);
+        resolve(&mut contract, &list_id, vec![PromiseResult::Failed]);
+
+        testing_env!(payout_context().build());
+        assert_eq!(contract.retry_failed_payments(list_id.clone()), 1);
+        assert!(matches!(
+            statuses(&contract, &list_id)[0],
+            PaymentStatus::Pending
+        ));
+        assert_eq!(contract.retry_failed_payments(list_id), 0);
     }
 
     #[test]

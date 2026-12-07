@@ -2,7 +2,9 @@ use crate::app_state::AppState;
 use near_api::{Contract, NearGas};
 use serde::Deserialize;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 const PAYOUT_BATCH_GAS: NearGas = NearGas::from_tgas(1000);
 
@@ -28,17 +30,52 @@ enum PaymentItemStatus {
 }
 
 impl PaymentItemStatus {
-    fn is_pending(&self) -> bool {
+    fn is(&self, name: &str) -> bool {
         match self {
-            PaymentItemStatus::Simple(s) => s == "Pending",
-            PaymentItemStatus::Object(v) => v.get("Pending").is_some(),
+            PaymentItemStatus::Simple(s) => s == name,
+            PaymentItemStatus::Object(v) => v.get(name).is_some(),
         }
+    }
+
+    fn is_pending(&self) -> bool {
+        self.is("Pending")
+    }
+
+    /// Payment sent, its result is not yet resolved by the contract callback.
+    fn is_processing(&self) -> bool {
+        self.is("Processing")
+    }
+
+    /// The payment failed or was refunded: nothing was delivered.
+    fn is_failed(&self) -> bool {
+        self.is("Failed")
     }
 }
 
 impl PaymentListView {
     fn has_pending_payments(&self) -> bool {
         self.payments.iter().any(|p| p.status.is_pending())
+    }
+
+    fn has_processing_payments(&self) -> bool {
+        self.payments.iter().any(|p| p.status.is_processing())
+    }
+
+    /// Row indices currently `Processing`.
+    fn processing_rows(&self) -> Vec<usize> {
+        self.payments
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.status.is_processing())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn failed_payments_count(&self) -> usize {
+        self.payments
+            .iter()
+            .filter(|p| p.status.is_failed())
+            .count()
     }
 }
 
@@ -113,6 +150,72 @@ async fn complete_pending_list(pool: &PgPool, list_id: &str) {
     }
 }
 
+/// How long the same rows may stay `Processing` before the worker raises
+/// `BulkPayoutStuckProcessing`. `on_payments_resolved` lands a few blocks after
+/// `payout_batch`, so rows this old mean its receipt failed.
+const STUCK_PROCESSING_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// The `Processing` rows of one list, as last seen by the worker.
+struct ProcessingRows {
+    rows: Vec<usize>,
+    /// When the worker first saw exactly these rows `Processing`.
+    since: Instant,
+    /// Whether the stuck event was already raised for these rows.
+    reported: bool,
+}
+
+impl ProcessingRows {
+    fn new(rows: Vec<usize>, since: Instant) -> Self {
+        Self {
+            rows,
+            since,
+            reported: false,
+        }
+    }
+}
+
+/// Tracks, per list, how long the same rows have been `Processing`.
+/// In-memory: a restart only delays the alert.
+#[derive(Default)]
+struct ProcessingWatch {
+    lists: HashMap<String, ProcessingRows>,
+}
+
+impl ProcessingWatch {
+    /// Record the list's current `Processing` rows. Returns true exactly once
+    /// when the same rows have stayed `Processing` for `stuck_after`.
+    fn observe(
+        &mut self,
+        list_id: &str,
+        rows: Vec<usize>,
+        now: Instant,
+        stuck_after: Duration,
+    ) -> bool {
+        if rows.is_empty() {
+            self.lists.remove(list_id);
+            return false;
+        }
+
+        let seen = self
+            .lists
+            .entry(list_id.to_owned())
+            .or_insert_with(|| ProcessingRows::new(rows.clone(), now));
+        // Different rows mean the payout moved on: start over.
+        if seen.rows != rows {
+            *seen = ProcessingRows::new(rows, now);
+        }
+
+        let stuck = now.duration_since(seen.since) >= stuck_after;
+        if stuck && !seen.reported {
+            seen.reported = true;
+            return true;
+        }
+        false
+    }
+}
+
+static PROCESSING_WATCH: LazyLock<Mutex<ProcessingWatch>> = LazyLock::new(Default::default);
+
 /// Query the bulk payment contract for pending payment lists and process them
 ///
 /// This function reads pending list IDs from the database, checks their on-chain
@@ -166,6 +269,22 @@ pub async fn query_and_process_pending_lists(
         match view_result {
             Ok(response) => {
                 let list = response.data;
+                let stuck = PROCESSING_WATCH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe(
+                        list_id,
+                        list.processing_rows(),
+                        Instant::now(),
+                        STUCK_PROCESSING_AFTER,
+                    );
+                if stuck {
+                    crate::error_event!(
+                        crate::error_event::ErrorCode::BulkPayoutStuckProcessing,
+                        list_id,
+                        error = "payment rows unchanged in Processing for 30+ min"
+                    );
+                }
                 if list.status.is_pending() {
                     tracing::debug!("List {} is still pending approval, skipping", list_id);
                     continue;
@@ -180,8 +299,32 @@ pub async fn query_and_process_pending_lists(
                     continue;
                 }
                 if !list.has_pending_payments() {
+                    if list.has_processing_payments() {
+                        // Payments are resolved by a callback on
+                        // the contract; keep the list queued until they settle.
+                        tracing::debug!(
+                            "List {} has payments awaiting resolution, keeping in queue",
+                            list_id
+                        );
+                        continue;
+                    }
+                    let failed = list.failed_payments_count();
+                    if failed > 0 {
+                        // These payments failed or were refunded: nothing was delivered.
+                        // They stay `Failed` on-chain until an operator runs
+                        // `retry_failed_payments` and re-queues the list (see
+                        // docs/RUNBOOKS.md). Not retried automatically: a permanent
+                        // cause (bad address, unregistered receiver) would loop.
+                        // Separate from `BulkPayoutFailed` (the call itself failing)
+                        // so the paging rule for that one is not tripped by refunds.
+                        crate::error_event!(
+                            crate::error_event::ErrorCode::BulkPayoutRowsFailed,
+                            list_id,
+                            error = %format!("{failed} payment(s) failed and were not delivered")
+                        );
+                    }
                     tracing::info!(
-                        "List {} has no pending payments (all paid), removing from queue",
+                        "List {} has no pending payments, removing from queue",
                         list_id
                     );
                     complete_pending_list(&state.db_pool, list_id).await;
@@ -241,4 +384,36 @@ pub async fn query_and_process_pending_lists(
     }
 
     Ok(processed_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFTER: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn stuck_processing_fires_once_for_rows_that_never_change() {
+        let mut watch = ProcessingWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe("l", vec![1, 2], t0, AFTER));
+        assert!(!watch.observe("l", vec![1, 2], t0 + AFTER / 2, AFTER));
+        assert!(watch.observe("l", vec![1, 2], t0 + AFTER, AFTER));
+        assert!(
+            !watch.observe("l", vec![1, 2], t0 + AFTER * 5, AFTER),
+            "raised once per stuck set"
+        );
+    }
+
+    #[test]
+    fn new_processing_rows_restart_the_clock() {
+        // A long payout keeps some rows Processing, but never the same ones.
+        let mut watch = ProcessingWatch::default();
+        let t0 = Instant::now();
+        assert!(!watch.observe("l", vec![0], t0, AFTER));
+        assert!(!watch.observe("l", vec![1], t0 + AFTER, AFTER));
+        assert!(!watch.observe("l", vec![], t0 + AFTER * 2, AFTER));
+        assert!(!watch.observe("l", vec![2], t0 + AFTER * 3, AFTER));
+        assert!(watch.observe("l", vec![2], t0 + AFTER * 4, AFTER));
+    }
 }
