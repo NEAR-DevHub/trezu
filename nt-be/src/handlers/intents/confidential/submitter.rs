@@ -108,34 +108,6 @@ pub(crate) async fn fetch_mpc_public_key(
     Ok(result.data)
 }
 
-/// Which EdDSA domain produces `public_key` for this predecessor and path.
-///
-/// Tries the post-rotation domain first, then the legacy one. The bulk-payment
-/// contract compiles the domain into its wasm, so a subaccount created before
-/// the new wasm was published still answers with the legacy key.
-pub(crate) async fn mpc_domain_for_key(
-    state: &AppState,
-    account_id: &str,
-    path: &str,
-    public_key: &str,
-) -> Result<u32, (StatusCode, String)> {
-    use crate::constants::{MPC_EDDSA_DOMAIN_CURRENT, MPC_EDDSA_DOMAIN_LEGACY};
-
-    for domain_id in [MPC_EDDSA_DOMAIN_CURRENT, MPC_EDDSA_DOMAIN_LEGACY] {
-        let derived = fetch_mpc_public_key(state, account_id, path, domain_id).await?;
-        if derived == public_key {
-            return Ok(domain_id);
-        }
-    }
-
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!(
-            "MPC key for {account_id} did not match domain {MPC_EDDSA_DOMAIN_CURRENT} or {MPC_EDDSA_DOMAIN_LEGACY}"
-        ),
-    ))
-}
-
 pub struct PendingIntentInput<'a> {
     pub dao_id: &'a str,
     pub payload_hash: &'a str,
@@ -596,9 +568,10 @@ impl<'a> ConfidentialIntentSubmitter<'a> {
             dao_id
         };
         // Bulk auth is signed by the key the subaccount contract registered
-        // (path ""). Everything else is the treasury's own key.
+        // (path ""), always on the current domain. Everything else is the
+        // treasury's own key.
         let domain_id = if intent_type == "bulk_auth" {
-            crate::services::mpc_domain::bulk_eddsa_domain(&self.state.db_pool, dao_id).await
+            Ok(crate::constants::MPC_EDDSA_DOMAIN_CURRENT)
         } else {
             crate::services::mpc_domain::treasury_eddsa_domain(&self.state.db_pool, dao_id).await
         };

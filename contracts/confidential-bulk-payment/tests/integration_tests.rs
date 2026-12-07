@@ -175,7 +175,7 @@ async fn add_and_approve_proposal(
         "request": {
             "path": "",
             "payload_v2": { "Eddsa": "0".repeat(64) },
-            "domain_id": 1,
+            "domain_id": 5,
         }
     }))?;
     let stub_args = base64::engine::general_purpose::STANDARD.encode(&sign_args_json);
@@ -465,7 +465,7 @@ async fn test_full_flow() -> testresult::TestResult {
     let pk: String = near_api::Contract("v1.signer".parse().unwrap())
         .call_function(
             "derived_public_key",
-            json!({ "path": "", "predecessor": ctx.contract_id.to_string(), "domain_id": 1 }),
+            json!({ "path": "", "predecessor": ctx.contract_id.to_string(), "domain_id": 5 }),
         )
         .read_only()
         .fetch_from(&ctx.network)
@@ -554,7 +554,7 @@ async fn test_activate_rejects_unapproved_proposal() -> testresult::TestResult {
         "request": {
             "path": "",
             "payload_v2": { "Eddsa": "0".repeat(64) },
-            "domain_id": 1,
+            "domain_id": 5,
         }
     }))?;
     let stub_args = base64::engine::general_purpose::STANDARD.encode(&sign_args_json);

@@ -363,14 +363,11 @@ async fn drive_signing(
     }
 
     // Done — only now do we submit recipient intents to 1Click.
-    let domain_id = crate::services::mpc_domain::bulk_eddsa_domain(&state.db_pool, dao_id)
-        .await
-        .map_err(|e| format!("bulk mpc domain: {e}"))?;
     let public_key = crate::handlers::intents::confidential::submitter::fetch_mpc_public_key(
         state,
         sub_id.as_ref(),
         "",
-        domain_id,
+        crate::constants::MPC_EDDSA_DOMAIN_CURRENT,
     )
     .await
     .map_err(|(c, m)| format!("sub pubkey ({}): {}", c, m))?;

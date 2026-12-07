@@ -48,7 +48,6 @@ External calls (typed proxies in [`mpc.rs`](src/mpc.rs), [`intents.rs`](src/inte
 
 ### 2. Bootstrap (auto from factory)
 - Fetch MPC pubkey: `v1.signer.derived_public_key(path="", predecessor=self, domain_id=5)`.
-  Accounts already deployed keep domain 1, compiled into their existing wasm.
 - Register: `intents.near.add_public_key(pk)` (1 yocto deposit).
 - State → `Ready { mpc_public_key }`. Failure → `Failed { reason }`; anyone can call `retry_bootstrap`.
 

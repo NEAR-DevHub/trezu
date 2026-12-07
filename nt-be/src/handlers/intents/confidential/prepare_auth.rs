@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 use crate::constants::{INTENTS_CONTRACT_ID, V1_SIGNER_CONTRACT_ID};
-use crate::services::mpc_domain::{bulk_eddsa_domain, treasury_eddsa_domain};
+use crate::services::mpc_domain::treasury_eddsa_domain;
 const V1_SIGNER_GAS: &str = "250000000000000";
 
 #[derive(Deserialize, Debug)]
@@ -195,19 +195,15 @@ pub(crate) async fn build_auth_proposal(
 /// DAO signs as proposal predecessor (path = "") while the JWT is issued for the sub.
 pub(crate) async fn build_bulk_payment_auth_proposal(
     state: &Arc<AppState>,
-    dao_id: &str,
     bulk_sub_id: &str,
 ) -> Result<(serde_json::Value, serde_json::Value), (StatusCode, String)> {
     // Path "" is the key the subaccount contract registered for the DAO, not
-    // the treasury's own key. Use the domain that contract actually derived.
-    let domain_id = bulk_eddsa_domain(&state.db_pool, dao_id)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // the treasury's own key. The contract always derives it on the current domain.
     build_auth_proposal_with_signer(
         state,
         bulk_sub_id,
         "",
-        domain_id,
+        crate::constants::MPC_EDDSA_DOMAIN_CURRENT,
         "Authenticate bulk-payment subaccount for confidential intents",
     )
     .await

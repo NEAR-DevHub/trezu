@@ -28,8 +28,8 @@ use crate::sputnik::{ProposalKind, SputnikProposal, ext_sputnik};
 
 const V1_SIGNER: &str = "v1.signer";
 const INTENTS: &str = "intents.near";
-/// Post-rotation EdDSA domain. Subaccounts already deployed keep the wasm they
-/// were created with (legacy domain 1). New global-contract deployments use this.
+/// v1.signer EdDSA domain (post MPC key rotation) for every key this contract
+/// derives and every payload it signs.
 const MPC_EDDSA_DOMAIN_ID: u32 = 5;
 
 /// Static gas attached to each `v1.signer.sign`. v1.signer rejects calls with
