@@ -22,9 +22,12 @@
 //! timeouts); `retry_failed` puts them back to `Pending` for the next ping.
 //!
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use near_api::{AccountId, Contract, NearGas, NearToken, types::json::Base64VecU8};
+use near_api::advanced::TransactionableOrSigned;
+use near_api::errors::{ExecuteTransactionError, RetryError, SendRequestError};
+use near_api::{AccountId, Contract, NearGas, NearToken, Transaction, types::json::Base64VecU8};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
@@ -32,6 +35,10 @@ use sqlx::PgPool;
 use crate::AppState;
 
 const PING_GAS: NearGas = NearGas::from_tgas(1000);
+/// How long to wait for a `ping` to reach `Final`. The wait covers every MPC
+/// sign it dispatches (~21 at `PING_GAS`), which often takes longer than the
+/// RPC client's fixed 15 s request timeout.
+const PING_TIMEOUT: Duration = Duration::from_secs(45);
 /// Max concurrent 1Click submit-intent calls when posting a bulk payment's
 /// signed recipient intents. A failed submit marks the recipient `failed`
 /// for good, so don't burst all (up to 500) at once and risk rate limits.
@@ -388,18 +395,64 @@ async fn ping_subaccount(
     sub_id: &AccountId,
     proposal_id: i64,
 ) -> Result<(), String> {
-    Contract(sub_id.clone())
+    let signed = Contract(sub_id.clone())
         .call_function("ping", json!({ "proposal_id": proposal_id.to_string() }))
         .transaction()
         .gas(PING_GAS)
         .with_signer(state.signer_id.clone(), state.signer.clone())
-        .send_to(&state.network)
+        .presign_with(&state.network)
         .await
+        .map_err(|e| format!("ping sign: {}", e))?
+        .transaction
+        .signed()
+        .ok_or("ping sign: transaction was not signed")?;
+
+    // Re-broadcast the same signed bytes until `PING_TIMEOUT`: the network
+    // recognises the transaction by its hash and returns its outcome rather
+    // than running it twice.
+    let deadline = Instant::now() + PING_TIMEOUT;
+    let outcome = loop {
+        // On the `Signed` path `send_to` broadcasts `signed` byte-for-byte: the
+        // paired transaction (same actions) is only validated, and the signer
+        // is never asked to sign again. Every attempt carries the same hash.
+        let tx = &signed.transaction;
+        let mut send = Transaction::construct(tx.signer_id().clone(), tx.receiver_id().clone())
+            .add_actions(tx.actions().to_vec())
+            .with_signer(state.signer.clone());
+        send.transaction =
+            TransactionableOrSigned::Signed((signed.clone(), send.transaction.transactionable()));
+        match send.send_to(&state.network).await {
+            Err(e) if is_transport_error(&e) && Instant::now() < deadline => {
+                tracing::debug!(
+                    "Ping for bulk proposal {} on {} still running: {}",
+                    proposal_id,
+                    sub_id,
+                    e
+                );
+                // Don't spin when the failure is instant (e.g. connection refused).
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            result => break result,
+        }
+    };
+    outcome
         .map_err(|e| format!("ping send: {}", e))?
         .into_result()
         .map_err(|e| format!("ping send: {}", e))?;
     tracing::info!("Pinged bulk proposal {} on {}", proposal_id, sub_id);
     Ok(())
+}
+
+/// The request never got a response (e.g. the client's 15 s timeout), so the
+/// transaction may still be running.
+fn is_transport_error(error: &ExecuteTransactionError) -> bool {
+    matches!(
+        error,
+        ExecuteTransactionError::TransactionError(
+            RetryError::Critical(SendRequestError::TransportError(_))
+                | RetryError::RetriesExhausted(SendRequestError::TransportError(_))
+        )
+    )
 }
 
 /// Atomically take one of the `confidential_bulk_max_sign_retries` slots.
@@ -602,6 +655,38 @@ async fn submit_done_activation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transport_error() -> SendRequestError<near_openapi_client::types::RpcTransactionError> {
+        SendRequestError::TransportError(near_openapi_client::Error::InvalidRequest(
+            "request timed out".to_string(),
+        ))
+    }
+
+    #[test]
+    fn transport_errors_are_retried() {
+        assert!(is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::Critical(transport_error()))
+        ));
+        assert!(is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::RetriesExhausted(
+                transport_error()
+            ))
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_not_retried() {
+        assert!(!is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::NoRpcEndpoints)
+        ));
+        assert!(!is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::Critical(
+                SendRequestError::ServerError(
+                    near_openapi_client::types::RpcTransactionError::DoesNotTrackShard
+                )
+            ))
+        ));
+    }
 
     const DAO: &str = "bulk.sputnik-dao.near";
     const SUB: &str = "bulk.bulk-helper.near";
