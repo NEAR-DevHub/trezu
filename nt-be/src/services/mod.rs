@@ -8,6 +8,7 @@ pub mod defillama;
 pub mod ft_lockup_scheduler;
 pub mod goldsky_cursor;
 pub mod monitored_accounts;
+pub mod mpc_domain;
 pub mod nearcom_catalog_watch;
 pub mod oneclick_asset_routing;
 pub mod oneclick_tokens;

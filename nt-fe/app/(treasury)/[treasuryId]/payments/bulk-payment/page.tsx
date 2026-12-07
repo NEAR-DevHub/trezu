@@ -325,6 +325,7 @@ export default function BulkPaymentPage() {
                 headerPayloadHash: prepared.headerPayloadHash,
                 recipientPayloadHashes: prepared.recipientPayloadHashes,
                 treasuryId: selectedTreasury,
+                domainId: prepared.mpcDomainId,
             });
 
             reachedCreateProposal = true;

@@ -117,9 +117,10 @@ Note: `recipientType` and `refundType` use `CONFIDENTIAL_INTENTS`. The `depositT
 
 ### MPC Public Key
 
-The MPC public key is derived per-DAO from `v1.signer` using:
+The MPC public key is derived per-DAO from `v1.signer`. Treasuries created before the key rotation use EdDSA domain 1. Treasuries created after it use domain 5. The domain is stored on the treasury and reused for every later `sign` so the signature matches the key registered on `intents.near`.
+
 ```
-v1.signer.derived_public_key({ path: "mydao.sputnik-dao.near", predecessor: "mydao.sputnik-dao.near", domain_id: 1 })
+v1.signer.derived_public_key({ path: "mydao.sputnik-dao.near", predecessor: "mydao.sputnik-dao.near", domain_id: 5 })
 ```
 
 This returns the Ed25519 key that the 1Click API uses to verify the signature. The backend fetches this dynamically for each DAO.

@@ -1,10 +1,16 @@
 import { encodeToMarkdown, jsonToBase64 } from "@/lib/utils";
-import { V1_SIGNER_CONTRACT, V1_SIGNER_GAS } from "../constants";
+import {
+    MPC_EDDSA_DOMAIN_LEGACY,
+    V1_SIGNER_CONTRACT,
+    V1_SIGNER_GAS,
+} from "../constants";
 
 interface ConfidentialBulkProposalParams {
     headerPayloadHash: string;
     recipientPayloadHashes: string[];
     treasuryId: string;
+    /** Domain the treasury's MPC key was registered with. Defaults to legacy. */
+    domainId?: number;
 }
 
 /**
@@ -26,6 +32,7 @@ export function buildConfidentialBulkProposal(
     params: ConfidentialBulkProposalParams,
 ) {
     const { headerPayloadHash, recipientPayloadHashes, treasuryId } = params;
+    const domainId = params.domainId ?? MPC_EDDSA_DOMAIN_LEGACY;
 
     // Description is fully opaque. Notes are stored privately on the header
     // intent row (see nt-be bulk_payment_prepare.rs) and surfaced via
@@ -51,7 +58,7 @@ export function buildConfidentialBulkProposal(
                                     payload_v2: {
                                         Eddsa: headerPayloadHash,
                                     },
-                                    domain_id: 1,
+                                    domain_id: domainId,
                                 },
                             }),
                             deposit: "1",

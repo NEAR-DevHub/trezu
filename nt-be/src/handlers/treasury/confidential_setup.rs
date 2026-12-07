@@ -23,9 +23,12 @@ use crate::handlers::intents::confidential::prepare_auth::{
     build_auth_proposal, build_bulk_payment_auth_proposal,
 };
 use crate::handlers::intents::confidential::submitter::{
-    extract_mpc_signature, fetch_mpc_public_key,
+    extract_mpc_signature, fetch_mpc_public_key, mpc_domain_for_key,
 };
 use crate::observability::sanitize_sensitive_json_value;
+use crate::services::mpc_domain::{
+    assign_current_treasury_domain, store_bulk_eddsa_domain, treasury_eddsa_domain,
+};
 use crate::services::{CredentialScope, TokenBundle};
 use crate::utils::url::api_url_or_500;
 
@@ -64,8 +67,18 @@ pub async fn setup_confidential_treasury(
         send_progress(tx, "adding_public_key", "in_progress").await;
     }
 
+    // Fresh creates take the post-rotation domain. Resumes keep whatever was
+    // stored (NULL stays on the legacy domain, so an in-progress treasury
+    // created before the rotation does not switch keys mid-setup).
+    let domain_id = if resume {
+        treasury_eddsa_domain(&state.db_pool, treasury_id.as_str()).await
+    } else {
+        assign_current_treasury_domain(&state.db_pool, treasury_id.as_str()).await
+    }
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let treasury_id_public_key =
-        fetch_mpc_public_key(state, treasury_id.as_str(), treasury_id.as_str()).await?;
+        fetch_mpc_public_key(state, treasury_id.as_str(), treasury_id.as_str(), domain_id).await?;
 
     let public_key_already_registered = if resume {
         intents_has_public_key(state, treasury_id, &treasury_id_public_key).await?
@@ -369,6 +382,14 @@ pub(crate) async fn ensure_bulk_subaccount(
     // Poll bootstrap status. Bootstrap fans out 2× derived_public_key + 2×
     // add_public_key, so it usually settles in 1–2 blocks; cap at ~30s.
     let dao_mpc_public_key = poll_bootstrap_ready(state, &sub_id).await?;
+    // The contract derives this key itself. Match it back to a domain so later
+    // bulk auth and recipient submits sign with the key that was registered,
+    // including subaccounts whose wasm is still on the legacy domain.
+    let bulk_domain =
+        mpc_domain_for_key(state, treasury_id.as_str(), "", &dao_mpc_public_key).await?;
+    store_bulk_eddsa_domain(&state.db_pool, treasury_id.as_str(), bulk_domain)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((sub_id, dao_mpc_public_key))
 }
 
@@ -380,7 +401,7 @@ async fn setup_bulk_payment_subaccount(
 
     // 3. Build + submit auth proposal (DAO signs, JWT issued for sub).
     let (auth_proposal, auth_payload) =
-        build_bulk_payment_auth_proposal(state, sub_id.as_str()).await?;
+        build_bulk_payment_auth_proposal(state, treasury_id.as_str(), sub_id.as_str()).await?;
 
     let (proposal_id, vote_result_debug) =
         submit_and_approve_proposal(state, treasury_id, auth_proposal).await?;

@@ -70,16 +70,20 @@ pub fn compute_nep413_hash(payload: &Value) -> Option<String> {
 }
 
 /// Fetch the Ed25519 derived public key for the provided account/path from v1.signer.
-#[tracing::instrument(level = "debug", skip_all, fields(account_id = account_id))]
+///
+/// `domain_id` must be the domain that key was registered with. Domain 1 and
+/// domain 5 derive different keys for the same path.
+#[tracing::instrument(level = "debug", skip_all, fields(account_id = account_id, domain_id))]
 pub(crate) async fn fetch_mpc_public_key(
     state: &AppState,
     account_id: &str,
     path: &str,
+    domain_id: u32,
 ) -> Result<String, (StatusCode, String)> {
     let args = serde_json::json!({
         "path": path,
         "predecessor": account_id,
-        "domain_id": 1,
+        "domain_id": domain_id,
     });
 
     let result = state
@@ -89,6 +93,7 @@ pub(crate) async fn fetch_mpc_public_key(
             CacheKey::new("mpc-public-key")
                 .with(account_id)
                 .with(path)
+                .with(domain_id)
                 .build(),
             async move {
                 near_api::Contract(V1_SIGNER_CONTRACT_ID.into())
@@ -101,6 +106,34 @@ pub(crate) async fn fetch_mpc_public_key(
         .await?;
 
     Ok(result.data)
+}
+
+/// Which EdDSA domain produces `public_key` for this predecessor and path.
+///
+/// Tries the post-rotation domain first, then the legacy one. The bulk-payment
+/// contract compiles the domain into its wasm, so a subaccount created before
+/// the new wasm was published still answers with the legacy key.
+pub(crate) async fn mpc_domain_for_key(
+    state: &AppState,
+    account_id: &str,
+    path: &str,
+    public_key: &str,
+) -> Result<u32, (StatusCode, String)> {
+    use crate::constants::{MPC_EDDSA_DOMAIN_CURRENT, MPC_EDDSA_DOMAIN_LEGACY};
+
+    for domain_id in [MPC_EDDSA_DOMAIN_CURRENT, MPC_EDDSA_DOMAIN_LEGACY] {
+        let derived = fetch_mpc_public_key(state, account_id, path, domain_id).await?;
+        if derived == public_key {
+            return Ok(domain_id);
+        }
+    }
+
+    Err((
+        StatusCode::BAD_GATEWAY,
+        format!(
+            "MPC key for {account_id} did not match domain {MPC_EDDSA_DOMAIN_CURRENT} or {MPC_EDDSA_DOMAIN_LEGACY}"
+        ),
+    ))
 }
 
 pub struct PendingIntentInput<'a> {
@@ -562,16 +595,32 @@ impl<'a> ConfidentialIntentSubmitter<'a> {
         } else {
             dao_id
         };
-        let mpc_public_key = match fetch_mpc_public_key(self.state, dao_id, mpc_path).await {
-            Ok(key) => key,
+        // Bulk auth is signed by the key the subaccount contract registered
+        // (path ""). Everything else is the treasury's own key.
+        let domain_id = if intent_type == "bulk_auth" {
+            crate::services::mpc_domain::bulk_eddsa_domain(&self.state.db_pool, dao_id).await
+        } else {
+            crate::services::mpc_domain::treasury_eddsa_domain(&self.state.db_pool, dao_id).await
+        };
+        let domain_id = match domain_id {
+            Ok(domain_id) => domain_id,
             Err(e) => {
-                tracing::error!("Failed to fetch MPC public key for {}: {:?}", dao_id, e);
-                let error = format!("mpc public key: {:?}", e);
-                self.release(dao_id, payload_hash, lease, SubmitState::Due, &error)
+                self.release(dao_id, payload_hash, lease, SubmitState::Due, &e)
                     .await;
-                return IntentSubmitOutcome::Deferred(error);
+                return IntentSubmitOutcome::Deferred(e);
             }
         };
+        let mpc_public_key =
+            match fetch_mpc_public_key(self.state, dao_id, mpc_path, domain_id).await {
+                Ok(key) => key,
+                Err(e) => {
+                    tracing::error!("Failed to fetch MPC public key for {}: {:?}", dao_id, e);
+                    let error = format!("mpc public key: {:?}", e);
+                    self.release(dao_id, payload_hash, lease, SubmitState::Due, &error)
+                        .await;
+                    return IntentSubmitOutcome::Deferred(error);
+                }
+            };
 
         tracing::info!(
             "Auto-submitting {} for {} (hash={}, mpc_key={}, attempt={})",

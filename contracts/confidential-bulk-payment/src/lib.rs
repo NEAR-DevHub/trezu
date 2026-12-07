@@ -28,6 +28,9 @@ use crate::sputnik::{ProposalKind, SputnikProposal, ext_sputnik};
 
 const V1_SIGNER: &str = "v1.signer";
 const INTENTS: &str = "intents.near";
+/// Post-rotation EdDSA domain. Subaccounts already deployed keep the wasm they
+/// were created with (legacy domain 1). New global-contract deployments use this.
+const MPC_EDDSA_DOMAIN_ID: u32 = 5;
 
 /// Static gas attached to each `v1.signer.sign`. v1.signer rejects calls with
 /// less than 15 TGas prepaid; unused gas is refunded, so headroom is cheap.
@@ -216,10 +219,10 @@ impl Contract {
         let signer: AccountId = V1_SIGNER.parse().unwrap();
         let derive_self = ext_v1_signer::ext(signer.clone())
             .with_static_gas(DERIVE_PUBKEY_GAS)
-            .derived_public_key(String::new(), env::current_account_id(), 1);
+            .derived_public_key(String::new(), env::current_account_id(), MPC_EDDSA_DOMAIN_ID);
         let derive_dao = ext_v1_signer::ext(signer)
             .with_static_gas(DERIVE_PUBKEY_GAS)
-            .derived_public_key(String::new(), self.owner_dao.clone(), 1);
+            .derived_public_key(String::new(), self.owner_dao.clone(), MPC_EDDSA_DOMAIN_ID);
 
         // Tail after the join: on_both_derived + 2× add_public_key + on_both_added.
         let tail_gas = BOOTSTRAP_CALLBACK_GAS
@@ -612,7 +615,7 @@ impl Contract {
             let request = SignRequest {
                 path: String::new(),
                 payload_v2: PayloadV2::Eddsa(entry.payload_hash.clone()),
-                domain_id: 1,
+                domain_id: MPC_EDDSA_DOMAIN_ID,
             };
 
             ext_v1_signer::ext(V1_SIGNER.parse().unwrap())

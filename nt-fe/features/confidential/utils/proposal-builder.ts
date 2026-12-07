@@ -1,10 +1,16 @@
 import { GenerateIntentResponse } from "@/lib/api";
 import { encodeToMarkdown, jsonToBase64 } from "@/lib/utils";
-import { V1_SIGNER_CONTRACT, V1_SIGNER_GAS } from "../constants";
+import {
+    MPC_EDDSA_DOMAIN_LEGACY,
+    V1_SIGNER_CONTRACT,
+    V1_SIGNER_GAS,
+} from "../constants";
 
 interface ConfidentialProposalParams {
     intentResponse: GenerateIntentResponse;
     treasuryId: string;
+    /** Domain the treasury's MPC key was registered with. Defaults to legacy. */
+    domainId?: number;
 }
 
 /**
@@ -18,6 +24,10 @@ interface ConfidentialProposalParams {
  */
 export function buildConfidentialProposal(params: ConfidentialProposalParams) {
     const { intentResponse, treasuryId } = params;
+    const domainId =
+        params.domainId ??
+        intentResponse.mpcDomainId ??
+        MPC_EDDSA_DOMAIN_LEGACY;
 
     // Opaque description — does NOT reveal amounts or tokens
     const description = encodeToMarkdown({
@@ -40,7 +50,7 @@ export function buildConfidentialProposal(params: ConfidentialProposalParams) {
                                     payload_v2: {
                                         Eddsa: intentResponse.payloadHash,
                                     },
-                                    domain_id: 1,
+                                    domain_id: domainId,
                                 },
                             }),
                             deposit: "1",

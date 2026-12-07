@@ -1514,6 +1514,11 @@ export interface GenerateIntentResponse {
     correlationId: string;
     /** NEP-413 payload hash (hex) — use directly in payload_v2.Eddsa */
     payloadHash: string;
+    /**
+     * v1.signer EdDSA domain for this treasury's registered key.
+     * Absent responses are treated as the legacy domain (1).
+     */
+    mpcDomainId?: number;
 }
 
 export async function generateIntent(request: {
@@ -1564,6 +1569,8 @@ export interface BulkPaymentPrepareResponse {
     recipientQuotes: BulkPaymentLegQuote[];
     /** DAO → bulk subaccount leg; `amountIn` is the DAO's total charge. */
     headerQuote: BulkPaymentLegQuote;
+    /** v1.signer EdDSA domain for the treasury key that signs the header. */
+    mpcDomainId: number;
 }
 
 export async function prepareConfidentialBulkPayment(
