@@ -412,8 +412,12 @@ async fn ping_subaccount(
     // than running it twice.
     let deadline = Instant::now() + PING_TIMEOUT;
     let outcome = loop {
+        // On the `Signed` path `send_to` broadcasts `signed` byte-for-byte: the
+        // paired transaction (same actions) is only validated, and the signer
+        // is never asked to sign again. Every attempt carries the same hash.
         let tx = &signed.transaction;
         let mut send = Transaction::construct(tx.signer_id().clone(), tx.receiver_id().clone())
+            .add_actions(tx.actions().to_vec())
             .with_signer(state.signer.clone());
         send.transaction =
             TransactionableOrSigned::Signed((signed.clone(), send.transaction.transactionable()));
@@ -651,6 +655,38 @@ async fn submit_done_activation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transport_error() -> SendRequestError<near_openapi_client::types::RpcTransactionError> {
+        SendRequestError::TransportError(near_openapi_client::Error::InvalidRequest(
+            "request timed out".to_string(),
+        ))
+    }
+
+    #[test]
+    fn transport_errors_are_retried() {
+        assert!(is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::Critical(transport_error()))
+        ));
+        assert!(is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::RetriesExhausted(
+                transport_error()
+            ))
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_not_retried() {
+        assert!(!is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::NoRpcEndpoints)
+        ));
+        assert!(!is_transport_error(
+            &ExecuteTransactionError::TransactionError(RetryError::Critical(
+                SendRequestError::ServerError(
+                    near_openapi_client::types::RpcTransactionError::DoesNotTrackShard
+                )
+            ))
+        ));
+    }
 
     const DAO: &str = "bulk.sputnik-dao.near";
     const SUB: &str = "bulk.bulk-helper.near";
