@@ -599,21 +599,19 @@ impl BulkPaymentContract {
                 // The promises of the batch are only created after the loop, so
                 // `used_gas()` does not include their gas yet: count it here.
                 let gas_remaining = env::prepaid_gas()
-                    .as_gas()
-                    .saturating_sub(env::used_gas().as_gas())
-                    .saturating_sub(gas_per_payment.as_gas().saturating_mul(processed));
-                let gas_needed = gas_per_payment.as_gas()
-                    + resolve_callback_gas(list_payments_len, processed + 1).as_gas()
-                    + gas_reserve.as_gas();
+                    .saturating_sub(env::used_gas())
+                    .saturating_sub(gas_per_payment.saturating_mul(processed));
+                let gas_needed = gas_per_payment
+                    .saturating_add(resolve_callback_gas(list_payments_len, processed + 1))
+                    .saturating_add(gas_reserve);
 
                 if gas_remaining < gas_needed {
                     // Not enough gas for another payment
                     if !first_pending_found {
                         // Haven't processed any payments yet - panic
                         env::panic_str(&format!(
-                            "Insufficient gas to process payments. Need at least {} TGas, have {} TGas remaining",
-                            gas_needed / 1_000_000_000_000,
-                            gas_remaining / 1_000_000_000_000
+                            "Insufficient gas to process payments. Need at least {}, have {} remaining",
+                            gas_needed, gas_remaining
                         ));
                     }
                     // Already processed some, stop and let caller call again
