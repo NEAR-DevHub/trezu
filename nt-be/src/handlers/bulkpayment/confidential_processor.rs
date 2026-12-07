@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use near_api::advanced::TransactionableOrSigned;
 use near_api::errors::{ExecuteTransactionError, RetryError, SendRequestError};
-use near_api::types::transaction::SignedTransaction;
 use near_api::{AccountId, Contract, NearGas, NearToken, Transaction, types::json::Base64VecU8};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -413,7 +412,12 @@ async fn ping_subaccount(
     // than running it twice.
     let deadline = Instant::now() + PING_TIMEOUT;
     let outcome = loop {
-        match broadcast(state, &signed).await {
+        let tx = &signed.transaction;
+        let mut send = Transaction::construct(tx.signer_id().clone(), tx.receiver_id().clone())
+            .with_signer(state.signer.clone());
+        send.transaction =
+            TransactionableOrSigned::Signed((signed.clone(), send.transaction.transactionable()));
+        match send.send_to(&state.network).await {
             Err(e) if is_transport_error(&e) && Instant::now() < deadline => {
                 tracing::debug!(
                     "Ping for bulk proposal {} on {} still running: {}",
@@ -433,18 +437,6 @@ async fn ping_subaccount(
         .map_err(|e| format!("ping send: {}", e))?;
     tracing::info!("Pinged bulk proposal {} on {}", proposal_id, sub_id);
     Ok(())
-}
-
-async fn broadcast(
-    state: &AppState,
-    signed: &SignedTransaction,
-) -> Result<near_api::types::transaction::result::ExecutionFinalResult, ExecuteTransactionError> {
-    let tx = &signed.transaction;
-    let mut send = Transaction::construct(tx.signer_id().clone(), tx.receiver_id().clone())
-        .with_signer(state.signer.clone());
-    send.transaction =
-        TransactionableOrSigned::Signed((signed.clone(), send.transaction.transactionable()));
-    send.send_to(&state.network).await
 }
 
 /// The request never got a response (e.g. the client's 15 s timeout), so the
