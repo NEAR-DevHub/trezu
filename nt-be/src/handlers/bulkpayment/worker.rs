@@ -155,28 +155,59 @@ async fn complete_pending_list(pool: &PgPool, list_id: &str) {
 /// `payout_batch`, so rows this old mean its receipt failed.
 const STUCK_PROCESSING_AFTER: Duration = Duration::from_secs(30 * 60);
 
-/// Per list: the `Processing` rows last seen, since when, and whether the stuck
-/// event was already raised for them. In-memory: a restart only delays the alert.
+/// The `Processing` rows of one list, as last seen by the worker.
+struct ProcessingRows {
+    rows: Vec<usize>,
+    /// When the worker first saw exactly these rows `Processing`.
+    since: Instant,
+    /// Whether the stuck event was already raised for these rows.
+    reported: bool,
+}
+
+impl ProcessingRows {
+    fn new(rows: Vec<usize>, since: Instant) -> Self {
+        Self {
+            rows,
+            since,
+            reported: false,
+        }
+    }
+}
+
+/// Tracks, per list, how long the same rows have been `Processing`.
+/// In-memory: a restart only delays the alert.
 #[derive(Default)]
-struct ProcessingWatch(HashMap<String, (Vec<usize>, Instant, bool)>);
+struct ProcessingWatch {
+    lists: HashMap<String, ProcessingRows>,
+}
 
 impl ProcessingWatch {
-    /// Record the list's `Processing` rows; true once when the same rows have
-    /// stayed `Processing` for `after`.
-    fn observe(&mut self, list_id: &str, rows: Vec<usize>, now: Instant, after: Duration) -> bool {
+    /// Record the list's current `Processing` rows. Returns true exactly once
+    /// when the same rows have stayed `Processing` for `stuck_after`.
+    fn observe(
+        &mut self,
+        list_id: &str,
+        rows: Vec<usize>,
+        now: Instant,
+        stuck_after: Duration,
+    ) -> bool {
         if rows.is_empty() {
-            self.0.remove(list_id);
+            self.lists.remove(list_id);
             return false;
         }
-        let entry = self
-            .0
+
+        let seen = self
+            .lists
             .entry(list_id.to_owned())
-            .or_insert_with(|| (rows.clone(), now, false));
-        if entry.0 != rows {
-            *entry = (rows, now, false);
+            .or_insert_with(|| ProcessingRows::new(rows.clone(), now));
+        // Different rows mean the payout moved on: start over.
+        if seen.rows != rows {
+            *seen = ProcessingRows::new(rows, now);
         }
-        if !entry.2 && now.duration_since(entry.1) >= after {
-            entry.2 = true;
+
+        let stuck = now.duration_since(seen.since) >= stuck_after;
+        if stuck && !seen.reported {
+            seen.reported = true;
             return true;
         }
         false
