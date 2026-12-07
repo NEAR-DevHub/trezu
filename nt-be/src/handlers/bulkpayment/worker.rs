@@ -44,7 +44,7 @@ impl PaymentItemStatus {
         self.is("Processing")
     }
 
-    /// `intents.near` reported the withdrawal did not go through.
+    /// The payment failed or was refunded: nothing was delivered.
     fn is_failed(&self) -> bool {
         self.is("Failed")
     }

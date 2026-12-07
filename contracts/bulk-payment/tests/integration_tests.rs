@@ -92,13 +92,7 @@ async fn payout_all(
             .with_signer(caller_id.clone(), caller_signer.clone())
             .send_to(network_config)
             .await?;
-        let remaining: u64 = result
-            .logs()
-            .iter()
-            .find(|l| l.contains("remaining"))
-            .and_then(|l| l.split_whitespace().rev().nth(1)?.parse().ok())
-            .unwrap_or(0);
-        result.assert_success();
+        let remaining: u64 = result.assert_success().json()?;
         if remaining == 0 {
             return Ok(());
         }
@@ -2337,13 +2331,7 @@ async fn approve_and_verify(
             .with_signer(env.contract_id.clone(), env.contract_signer.clone())
             .send_to(&env.network_config)
             .await?;
-        let remaining: u64 = result
-            .logs()
-            .iter()
-            .find(|l| l.contains("remaining"))
-            .and_then(|l| l.split_whitespace().rev().nth(1)?.parse().ok())
-            .unwrap_or(0);
-        result.assert_success();
+        let remaining: u64 = result.assert_success().json()?;
         if remaining == 0 {
             break;
         }
