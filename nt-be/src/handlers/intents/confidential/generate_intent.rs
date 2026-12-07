@@ -171,10 +171,18 @@ pub async fn generate_intent(
             tracing::warn!("Failed to store pending intent for {}: {}", dao_id, e);
         }
 
-        // Include the payload hash in the response so the frontend can use it
-        // directly in the v1.signer proposal (single source of truth).
+        // Include the payload hash and the treasury's MPC domain so the
+        // frontend signs with the same key that was registered at creation.
+        let mpc_domain_id =
+            crate::services::mpc_domain::treasury_eddsa_domain(&state.db_pool, dao_id)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if let Value::Object(ref mut map) = response_body {
             map.insert("payloadHash".to_string(), Value::String(payload_hash));
+            map.insert(
+                "mpcDomainId".to_string(),
+                Value::Number(mpc_domain_id.into()),
+            );
         }
     }
 

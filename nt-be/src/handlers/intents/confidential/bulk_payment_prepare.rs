@@ -95,6 +95,8 @@ pub struct BulkPaymentPrepareResponse {
     /// Firm quote amounts for the header leg (DAO → bulk subaccount);
     /// `amount_in` is the total the DAO is charged.
     pub header_quote: LegQuote,
+    /// v1.signer EdDSA domain for the treasury key that signs the header hash.
+    pub mpc_domain_id: u32,
 }
 
 /// Quote-derived amounts for one 1Click leg. `amount_in` is what the paying
@@ -657,12 +659,18 @@ pub async fn bulk_payment_prepare(
         request.dao_id
     );
 
+    let mpc_domain_id =
+        crate::services::mpc_domain::treasury_eddsa_domain(&state.db_pool, request.dao_id.as_str())
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     Ok(Json(BulkPaymentPrepareResponse {
         bulk_account_id: sub_id_str,
         header_payload_hash: header_hash,
         recipient_payload_hashes: recipient_hashes,
         recipient_quotes,
         header_quote,
+        mpc_domain_id,
     }))
 }
 

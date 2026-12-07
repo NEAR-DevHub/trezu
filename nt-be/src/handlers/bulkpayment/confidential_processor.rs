@@ -374,6 +374,7 @@ async fn drive_signing(
         state,
         sub_id.as_ref(),
         "",
+        crate::constants::MPC_EDDSA_DOMAIN_CURRENT,
     )
     .await
     .map_err(|(c, m)| format!("sub pubkey ({}): {}", c, m))?;

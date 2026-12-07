@@ -26,6 +26,7 @@ use crate::handlers::intents::confidential::submitter::{
     extract_mpc_signature, fetch_mpc_public_key,
 };
 use crate::observability::sanitize_sensitive_json_value;
+use crate::services::mpc_domain::{assign_current_treasury_domain, treasury_eddsa_domain};
 use crate::services::{CredentialScope, TokenBundle};
 use crate::utils::url::api_url_or_500;
 
@@ -64,8 +65,18 @@ pub async fn setup_confidential_treasury(
         send_progress(tx, "adding_public_key", "in_progress").await;
     }
 
+    // Fresh creates take the post-rotation domain. Resumes keep whatever was
+    // stored (NULL stays on the legacy domain, so an in-progress treasury
+    // created before the rotation does not switch keys mid-setup).
+    let domain_id = if resume {
+        treasury_eddsa_domain(&state.db_pool, treasury_id.as_str()).await
+    } else {
+        assign_current_treasury_domain(&state.db_pool, treasury_id.as_str()).await
+    }
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let treasury_id_public_key =
-        fetch_mpc_public_key(state, treasury_id.as_str(), treasury_id.as_str()).await?;
+        fetch_mpc_public_key(state, treasury_id.as_str(), treasury_id.as_str(), domain_id).await?;
 
     let public_key_already_registered = if resume {
         intents_has_public_key(state, treasury_id, &treasury_id_public_key).await?

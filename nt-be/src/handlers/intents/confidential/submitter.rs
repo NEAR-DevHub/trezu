@@ -70,16 +70,20 @@ pub fn compute_nep413_hash(payload: &Value) -> Option<String> {
 }
 
 /// Fetch the Ed25519 derived public key for the provided account/path from v1.signer.
-#[tracing::instrument(level = "debug", skip_all, fields(account_id = account_id))]
+///
+/// `domain_id` must be the domain that key was registered with. Domain 1 and
+/// domain 5 derive different keys for the same path.
+#[tracing::instrument(level = "debug", skip_all, fields(account_id = account_id, domain_id))]
 pub(crate) async fn fetch_mpc_public_key(
     state: &AppState,
     account_id: &str,
     path: &str,
+    domain_id: u32,
 ) -> Result<String, (StatusCode, String)> {
     let args = serde_json::json!({
         "path": path,
         "predecessor": account_id,
-        "domain_id": 1,
+        "domain_id": domain_id,
     });
 
     let result = state
@@ -89,6 +93,7 @@ pub(crate) async fn fetch_mpc_public_key(
             CacheKey::new("mpc-public-key")
                 .with(account_id)
                 .with(path)
+                .with(domain_id)
                 .build(),
             async move {
                 near_api::Contract(V1_SIGNER_CONTRACT_ID.into())
@@ -562,16 +567,33 @@ impl<'a> ConfidentialIntentSubmitter<'a> {
         } else {
             dao_id
         };
-        let mpc_public_key = match fetch_mpc_public_key(self.state, dao_id, mpc_path).await {
-            Ok(key) => key,
+        // Bulk auth is signed by the key the subaccount contract registered
+        // (path ""), always on the current domain. Everything else is the
+        // treasury's own key.
+        let domain_id = if intent_type == "bulk_auth" {
+            Ok(crate::constants::MPC_EDDSA_DOMAIN_CURRENT)
+        } else {
+            crate::services::mpc_domain::treasury_eddsa_domain(&self.state.db_pool, dao_id).await
+        };
+        let domain_id = match domain_id {
+            Ok(domain_id) => domain_id,
             Err(e) => {
-                tracing::error!("Failed to fetch MPC public key for {}: {:?}", dao_id, e);
-                let error = format!("mpc public key: {:?}", e);
-                self.release(dao_id, payload_hash, lease, SubmitState::Due, &error)
+                self.release(dao_id, payload_hash, lease, SubmitState::Due, &e)
                     .await;
-                return IntentSubmitOutcome::Deferred(error);
+                return IntentSubmitOutcome::Deferred(e);
             }
         };
+        let mpc_public_key =
+            match fetch_mpc_public_key(self.state, dao_id, mpc_path, domain_id).await {
+                Ok(key) => key,
+                Err(e) => {
+                    tracing::error!("Failed to fetch MPC public key for {}: {:?}", dao_id, e);
+                    let error = format!("mpc public key: {:?}", e);
+                    self.release(dao_id, payload_hash, lease, SubmitState::Due, &error)
+                        .await;
+                    return IntentSubmitOutcome::Deferred(error);
+                }
+            };
 
         tracing::info!(
             "Auto-submitting {} for {} (hash={}, mpc_key={}, attempt={})",

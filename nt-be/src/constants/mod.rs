@@ -12,6 +12,13 @@ pub const REF_FINANCE_CONTRACT_ID: &AccountIdRef =
 
 pub const INTENTS_CONTRACT_ID: &AccountIdRef = AccountIdRef::new_or_panic("intents.near");
 pub const V1_SIGNER_CONTRACT_ID: &AccountIdRef = AccountIdRef::new_or_panic("v1.signer");
+
+/// EdDSA domain on `v1.signer` used by confidential treasuries created before
+/// the MPC key rotation. Their intents.near key was derived from this domain.
+pub const MPC_EDDSA_DOMAIN_LEGACY: u32 = 1;
+/// EdDSA domain on `v1.signer` after the MPC key rotation. New confidential
+/// treasuries register and sign with this domain.
+pub const MPC_EDDSA_DOMAIN_CURRENT: u32 = 5;
 pub const LOCKUP_CONTRACT_ID: &AccountIdRef = AccountIdRef::new_or_panic("lockup.near");
 
 pub const NEAR_ICON: &str = "https://s2.coinmarketcap.com/static/img/coins/128x128/6535.png";

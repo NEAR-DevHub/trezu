@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 use crate::constants::{INTENTS_CONTRACT_ID, V1_SIGNER_CONTRACT_ID};
+use crate::services::mpc_domain::treasury_eddsa_domain;
 const V1_SIGNER_GAS: &str = "250000000000000";
 
 #[derive(Deserialize, Debug)]
@@ -74,10 +75,9 @@ pub(crate) fn build_nonce(salt: &[u8; 4], deadline: &chrono::DateTime<chrono::Ut
 /// Build the auth proposal JSON and NEP-413 auth payload.
 ///
 /// `signer_id` is the account 1Click will issue the JWT for (recorded in the
-/// NEP-413 message). `signing_path` is the v1.signer derivation path used to
-/// produce the signature — together with the proposal's predecessor
-/// (`predecessor_account_id`, i.e. the DAO submitting the proposal) it
-/// determines which MPC key signs.
+/// NEP-413 message). `signing_path` and `domain_id` select the v1.signer key.
+/// Together with the proposal's predecessor (the DAO) they must be the key
+/// already registered on intents.near.
 ///
 /// For DAO self-auth: `signer_id == signing_path == dao_id`.
 /// For bulk-payment-subaccount auth: `signer_id == sub`, `signing_path == ""`
@@ -93,6 +93,7 @@ pub(crate) async fn build_auth_proposal_with_signer(
     state: &Arc<AppState>,
     signer_id: &str,
     signing_path: &str,
+    domain_id: u32,
     description: &str,
 ) -> Result<(serde_json::Value, serde_json::Value), (StatusCode, String)> {
     let expires_days = state.env_vars.confidential_auth_expires_days;
@@ -141,7 +142,7 @@ pub(crate) async fn build_auth_proposal_with_signer(
         "request": {
             "path": signing_path,
             "payload_v2": { "Eddsa": hash_hex },
-            "domain_id": 1,
+            "domain_id": domain_id,
         }
     });
     let sign_args_b64 = base64::engine::general_purpose::STANDARD.encode(sign_args.to_string());
@@ -177,10 +178,14 @@ pub(crate) async fn build_auth_proposal(
     state: &Arc<AppState>,
     dao_id: &str,
 ) -> Result<(serde_json::Value, serde_json::Value), (StatusCode, String)> {
+    let domain_id = treasury_eddsa_domain(&state.db_pool, dao_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     build_auth_proposal_with_signer(
         state,
         dao_id,
         dao_id,
+        domain_id,
         "Authenticate DAO for confidential intents",
     )
     .await
@@ -192,10 +197,13 @@ pub(crate) async fn build_bulk_payment_auth_proposal(
     state: &Arc<AppState>,
     bulk_sub_id: &str,
 ) -> Result<(serde_json::Value, serde_json::Value), (StatusCode, String)> {
+    // Path "" is the key the subaccount contract registered for the DAO, not
+    // the treasury's own key. The contract always derives it on the current domain.
     build_auth_proposal_with_signer(
         state,
         bulk_sub_id,
         "",
+        crate::constants::MPC_EDDSA_DOMAIN_CURRENT,
         "Authenticate bulk-payment subaccount for confidential intents",
     )
     .await
