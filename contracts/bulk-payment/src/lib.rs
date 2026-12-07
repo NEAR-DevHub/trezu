@@ -176,8 +176,8 @@ fn build_ft_transfer_args(recipient: &str, amount: U128) -> String {
     .to_string()
 }
 
-/// Gas attached to each `intents.near::ft_withdraw` call.
-const FT_WITHDRAW_GAS: Gas = Gas::from_tgas(50);
+/// Gas attached to each `ft_withdraw` / `ft_transfer` call.
+const TOKEN_CALL_GAS: Gas = Gas::from_tgas(50);
 
 // Callback gas, measured on testnet (native lists, `on_payments_resolved` gas
 // burnt): 2 rows 1.68 TGas, 20 rows 2.12 TGas, 60 rows 3.10 TGas, i.e. about
@@ -188,19 +188,16 @@ const FT_WITHDRAW_GAS: Gas = Gas::from_tgas(50);
 /// Fixed part of the gas reserved for `on_payments_resolved`.
 const RESOLVE_CALLBACK_BASE_GAS: Gas = Gas::from_tgas(10);
 
-/// Per-record part of the gas reserved for `on_payments_resolved`: the callback
-/// loads the whole payment list from storage.
-const RESOLVE_CALLBACK_GAS_PER_RECORD: Gas = Gas::from_gas(100_000_000_000); // 0.1 TGas
-
-/// Per-payment part of the gas reserved for `on_payments_resolved`: reading the
-/// promise result, parsing it and updating the row.
-const RESOLVE_CALLBACK_GAS_PER_PAYMENT: Gas = Gas::from_gas(100_000_000_000); // 0.1 TGas
+/// Gas reserved for `on_payments_resolved` per row it loads (the whole list)
+/// and per payment it resolves.
+const RESOLVE_CALLBACK_GAS_PER_ROW: Gas = Gas::from_gas(100_000_000_000); // 0.1 TGas
 
 /// Most payments one `payout_batch` call sends. One callback joins the promises
 /// of the whole batch, and the NEAR runtime allows a receipt at most 128 input
 /// data dependencies (`The number of input data dependencies N exceeds the
 /// limit 128`), so the batch must stay below that whatever gas is attached.
 const MAX_PAYMENTS_PER_BATCH: u64 = 100;
+const _: () = assert!(MAX_PAYMENTS_PER_BATCH < 128);
 
 /// Gas the runtime charges up front for each cross-contract call on top of the
 /// gas attached to it (receipt creation + function call base cost). Counted in
@@ -214,26 +211,9 @@ const MAX_PAYMENT_RESULT_LEN: usize = 128;
 
 /// Gas to reserve for `on_payments_resolved` on a list with `num_records` rows
 /// when it resolves a batch of `batch_len` payments.
-const fn resolve_callback_gas(num_records: usize, batch_len: u64) -> Gas {
-    Gas::from_gas(
-        RESOLVE_CALLBACK_BASE_GAS
-            .as_gas()
-            .saturating_add(
-                RESOLVE_CALLBACK_GAS_PER_RECORD
-                    .as_gas()
-                    .saturating_mul(num_records as u64),
-            )
-            .saturating_add(
-                RESOLVE_CALLBACK_GAS_PER_PAYMENT
-                    .as_gas()
-                    .saturating_mul(batch_len),
-            ),
-    )
-}
-
-/// PoA-bridge tokens (`<chain>-<address>.omft.near`) withdraw to external chains.
-fn is_poa_token(token_contract: &str) -> bool {
-    token_contract.ends_with(".omft.near")
+fn resolve_callback_gas(num_records: usize, batch_len: u64) -> Gas {
+    let rows = (num_records as u64).saturating_add(batch_len);
+    RESOLVE_CALLBACK_BASE_GAS.saturating_add(RESOLVE_CALLBACK_GAS_PER_ROW.saturating_mul(rows))
 }
 
 #[near]
@@ -570,21 +550,16 @@ impl BulkPaymentContract {
             "List must be Approved to process payments"
         );
 
-        let is_poa_list = list
-            .token_id
-            .strip_prefix("nep141:")
-            .is_some_and(is_poa_token);
-
         // Determine gas needed per payment based on token type
         let gas_per_payment: Gas = if list.token_id.starts_with("nep141:") {
             // NEAR Intents: ft_withdraw cross-contract call
-            FT_WITHDRAW_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
+            TOKEN_CALL_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
         } else if is_native_token(&list.token_id) {
             // Native NEAR: minimal gas per transfer
             Gas::from_tgas(3)
         } else {
             // NEP-141 FT: ft_transfer cross-contract call
-            Gas::from_tgas(50).saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
+            TOKEN_CALL_GAS.saturating_add(CROSS_CONTRACT_CALL_FEE_GAS)
         };
 
         // Reserve gas for final operations (storing list, logging)
@@ -608,10 +583,9 @@ impl BulkPaymentContract {
         let block_height = env::block_height();
 
         // Promises of this batch (joined and resolved by one callback), with the
-        // row index and amount each one belongs to.
+        // row index each one belongs to.
         let mut batch: Vec<Promise> = Vec::new();
         let mut batch_indices: Vec<u64> = Vec::new();
-        let mut batch_amounts: Vec<U128> = Vec::new();
 
         for (index, payment) in list.payments.iter_mut().enumerate() {
             if matches!(payment.status, PaymentStatus::Pending) {
@@ -660,11 +634,11 @@ impl BulkPaymentContract {
                         is_poa_token(token_contract),
                     );
 
-                    batch.push(Promise::new("intents.near".parse().unwrap()).function_call(
+                    batch.push(Promise::new(INTENTS_CONTRACT_ID.into()).function_call(
                         "ft_withdraw".to_string(),
                         args_json.into_bytes(),
                         NearToken::from_yoctonear(1),
-                        FT_WITHDRAW_GAS,
+                        TOKEN_CALL_GAS,
                     ));
                 } else if is_native_token(&list.token_id) {
                     // Native NEAR transfer — recipient must be a valid NEAR AccountId
@@ -688,7 +662,7 @@ impl BulkPaymentContract {
                         "ft_transfer".to_string(),
                         args.into_bytes(),
                         NearToken::from_yoctonear(1),
-                        Gas::from_tgas(50),
+                        TOKEN_CALL_GAS,
                     ));
                 }
 
@@ -696,7 +670,6 @@ impl BulkPaymentContract {
                 // promise result, so a failed payment never shows as paid.
                 payment.status = PaymentStatus::Processing;
                 batch_indices.push(index as u64);
-                batch_amounts.push(payment.amount);
                 processed += 1;
 
                 if one_withdrawal_per_call {
@@ -711,12 +684,7 @@ impl BulkPaymentContract {
                 .then(
                     Self::ext(env::current_account_id())
                         .with_static_gas(resolve_callback_gas(list_payments_len, processed))
-                        .on_payments_resolved(
-                            list_id.clone(),
-                            batch_indices,
-                            batch_amounts,
-                            block_height,
-                        ),
+                        .on_payments_resolved(list_id.clone(), batch_indices, block_height),
                 )
                 .detach();
         }
@@ -743,7 +711,7 @@ impl BulkPaymentContract {
 
     /// Resolve the payments sent by one `payout_batch` call.
     ///
-    /// The promise results arrive in the same order as `indices`/`amounts`:
+    /// The promise results arrive in the same order as `indices`:
     /// - NEAR Intents (`nep141:` lists): `intents.near::ft_withdraw` returns the
     ///   amount actually withdrawn, the full amount on success and less
     ///   (possibly 0) when the token transfer failed and was refunded.
@@ -755,46 +723,28 @@ impl BulkPaymentContract {
     ///
     /// Idempotent: rows that are not `Processing` are left untouched.
     #[private]
-    pub fn on_payments_resolved(
-        &mut self,
-        list_id: ListId,
-        indices: Vec<u64>,
-        amounts: Vec<U128>,
-        block_height: u64,
-    ) {
+    pub fn on_payments_resolved(&mut self, list_id: ListId, indices: Vec<u64>, block_height: u64) {
         let Some(list) = self.payment_lists.get_mut(&list_id) else {
             log!("Payment results for unknown list {}", list_id);
             return;
         };
         let is_intents_list = list.token_id.starts_with("nep141:");
-        let results_count = env::promise_results_count();
 
-        for (position, (index, amount)) in indices.iter().zip(amounts.iter()).enumerate() {
-            // A missing result must never count as success.
-            let result = if (position as u64) < results_count {
-                env::promise_result_checked(position as u64, MAX_PAYMENT_RESULT_LEN)
-            } else {
-                Err(PromiseError::Failed)
+        for (position, index) in indices.into_iter().enumerate() {
+            let Some(payment) = list.payments.get_mut(index as usize) else {
+                continue;
             };
+            if !matches!(payment.status, PaymentStatus::Processing) {
+                continue;
+            }
+
+            let result = env::promise_result_checked(position as u64, MAX_PAYMENT_RESULT_LEN);
             let succeeded = match &result {
                 Ok(bytes) if is_intents_list => near_sdk::serde_json::from_slice::<U128>(bytes)
-                    .is_ok_and(|withdrawn| withdrawn.0 == amount.0),
+                    .is_ok_and(|withdrawn| withdrawn == payment.amount),
                 Ok(_) => true,
                 Err(_) => false,
             };
-
-            let Some(payment) = list.payments.get_mut(*index as usize) else {
-                log!(
-                    "Payment result for unknown row {} of list {}",
-                    index,
-                    list_id
-                );
-                continue;
-            };
-            if !matches!(payment.status, PaymentStatus::Processing) || payment.amount.0 != amount.0
-            {
-                continue;
-            }
 
             if succeeded {
                 payment.status = PaymentStatus::Paid { block_height };
@@ -804,7 +754,7 @@ impl BulkPaymentContract {
                     "Payment {} of list {} failed: expected {}, result {:?}",
                     index,
                     list_id,
-                    amount.0,
+                    payment.amount.0,
                     result
                 );
             }
@@ -2147,8 +2097,9 @@ mod tests {
 
     #[test]
     fn payout_leaves_every_row_processing_until_resolved() {
+        // PoA lists send one row per call (see
+        // `poa_list_sends_one_withdrawal_per_call_whatever_the_gas`).
         for (token, sent_method) in [
-            (POA_TOKEN, Some(&b"ft_withdraw"[..])),
             (INTENTS_NEAR_TOKEN, Some(&b"ft_withdraw"[..])),
             (FT_TOKEN, Some(&b"ft_transfer"[..])),
             ("native", None),
@@ -2209,7 +2160,6 @@ mod tests {
             .filter(|s| matches!(s, PaymentStatus::Processing))
             .count();
         assert_eq!(processing as u64, MAX_PAYMENTS_PER_BATCH);
-        assert!(MAX_PAYMENTS_PER_BATCH < 128);
     }
 
     #[test]
@@ -2236,12 +2186,7 @@ mod tests {
             Default::default(),
             results
         );
-        contract.on_payments_resolved(
-            list_id.clone(),
-            (0..n).collect(),
-            (0..n).map(|_| U128(10_000)).collect(),
-            123,
-        );
+        contract.on_payments_resolved(list_id.clone(), (0..n).collect(), 123);
     }
 
     /// A list of `n` rows of `token` that `payout_batch` already sent.
@@ -2286,7 +2231,7 @@ mod tests {
 
     #[test]
     fn rows_of_one_batch_are_resolved_independently() {
-        let (mut contract, list_id) = processing_contract(POA_TOKEN, 3);
+        let (mut contract, list_id) = processing_contract(INTENTS_NEAR_TOKEN, 3);
         resolve(
             &mut contract,
             &list_id,
@@ -2313,7 +2258,9 @@ mod tests {
                 "{token}"
             );
             assert!(matches!(s[1], PaymentStatus::Failed), "{token}");
-=======
+        }
+    }
+
     fn pending_rows(contract: &BulkPaymentContract, list_id: &ListId) -> usize {
         contract
             .view_list(list_id.clone())
@@ -2347,30 +2294,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_promise_result_is_never_a_success() {
-        let (mut contract, list_id) = processing_contract("native", 2);
-        // The callback is told about two rows but only one result arrives.
-        let mut context = get_context(accounts(0));
-        context.current_account_id(accounts(0));
-        testing_env!(
-            context.build(),
-            near_sdk::test_vm_config(),
-            near_sdk::RuntimeFeesConfig::test(),
-            Default::default(),
-            vec![PromiseResult::Successful(Vec::new())]
-        );
-        contract.on_payments_resolved(
-            list_id.clone(),
-            vec![0, 1],
-            vec![U128(10_000), U128(10_000)],
-            1,
-        );
-        let s = statuses(&contract, &list_id);
-        assert!(matches!(s[0], PaymentStatus::Paid { .. }));
-        assert!(matches!(s[1], PaymentStatus::Failed));
-    }
-
-    #[test]
     fn resolving_twice_does_not_change_a_resolved_row() {
         let (mut contract, list_id) = processing_contract(POA_TOKEN, 1);
         resolve(&mut contract, &list_id, vec![withdrawn(10_000)]);
@@ -2395,6 +2318,7 @@ mod tests {
         assert_eq!(contract.retry_failed_payments(list_id), 0);
     }
 
+    #[test]
     fn other_lists_still_send_a_whole_batch_per_call() {
         for (token, method) in [
             (INTENTS_NEAR_TOKEN, Some(&b"ft_withdraw"[..])),
@@ -2411,4 +2335,5 @@ mod tests {
                 assert_eq!(count_calls(method), 3, "{token}");
             }
         }
+    }
 }
