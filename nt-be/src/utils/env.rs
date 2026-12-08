@@ -35,6 +35,8 @@ pub struct EnvVars {
     /// recipient hashes (`retry_failed`) before giving up on them.
     pub confidential_bulk_max_sign_retries: i32,
     pub disable_treasury_creation: bool,
+    /// How many new treasuries one user may create per UTC day.
+    pub daily_treasury_creation_limit: i64,
     pub disable_stats_generation: bool,
     pub disable_ft_lockup_scheduler: bool,
     pub disable_gold_ledger_usd_backfill: bool,
@@ -169,6 +171,10 @@ impl Default for EnvVars {
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()
                 .unwrap_or(false),
+            daily_treasury_creation_limit: std::env::var("DAILY_TREASURY_CREATION_LIMIT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3),
             disable_treasury_creation: std::env::var("DISABLE_TREASURY_CREATION")
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()

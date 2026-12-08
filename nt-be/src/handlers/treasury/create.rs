@@ -47,9 +47,6 @@ const MAX_CREATION_ATTEMPTS: u32 = 4;
 /// Cap on the exponential backoff between creation attempts.
 const MAX_CREATION_RETRY_BACKOFF_MS: u64 = 4_000;
 
-/// How many new treasuries one user may create per UTC day.
-pub const MAX_DAILY_TREASURY_CREATIONS: i64 = 3;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTreasuryRequest {
@@ -504,6 +501,7 @@ async fn has_creation_capacity(
     pool: &sqlx::PgPool,
     creator: &AccountId,
     treasury: &AccountId,
+    daily_limit: i64,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar::<_, bool>(
         r#"
@@ -520,7 +518,7 @@ async fn has_creation_capacity(
     )
     .bind(creator.as_str())
     .bind(treasury.as_str())
-    .bind(MAX_DAILY_TREASURY_CREATIONS)
+    .bind(daily_limit)
     .fetch_one(pool)
     .await
 }
@@ -610,7 +608,8 @@ async fn run_creation_locked(
     let treasury = &payload.account_id;
 
     if let Some(creator) = creator {
-        let has_capacity = has_creation_capacity(&state.db_pool, creator, treasury)
+        let daily_limit = state.env_vars.daily_treasury_creation_limit;
+        let has_capacity = has_creation_capacity(&state.db_pool, creator, treasury, daily_limit)
             .await
             .map_err(|e| {
                 tracing::error!("Failed to check treasury creation capacity: {e}");
@@ -618,7 +617,7 @@ async fn run_creation_locked(
             })?;
         if !has_capacity {
             return Err(error_event(format!(
-                "Daily treasury creation limit reached: you can create up to {MAX_DAILY_TREASURY_CREATIONS} treasuries per day (UTC). Please try again tomorrow."
+                "Daily treasury creation limit reached: you can create up to {daily_limit} treasuries per day (UTC). Please try again tomorrow."
             )));
         }
     }
@@ -1073,6 +1072,7 @@ mod tests {
 
     #[sqlx::test]
     async fn daily_limit_blocks_new_treasuries_per_utc_day(pool: sqlx::PgPool) {
+        const LIMIT: i64 = 3;
         const TODAY: &str = "NOW()";
         const YESTERDAY: &str =
             "date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - INTERVAL '1 second'";
@@ -1084,19 +1084,28 @@ mod tests {
         seed_created_treasury(&pool, "old.sputnik-dao.near", "alice.near", YESTERDAY).await;
         seed_created_treasury(&pool, "b1.sputnik-dao.near", "bob.near", TODAY).await;
         assert!(
-            has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            has_creation_capacity(&pool, &alice, &next, LIMIT)
+                .await
+                .unwrap(),
             "yesterday's and other users' treasuries don't count"
         );
 
         seed_created_treasury(&pool, "a3.sputnik-dao.near", "alice.near", TODAY).await;
         assert!(
-            !has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            !has_creation_capacity(&pool, &alice, &next, LIMIT)
+                .await
+                .unwrap(),
             "a fourth new treasury today is over the limit"
         );
         assert!(
-            has_creation_capacity(&pool, &alice, &"a3.sputnik-dao.near".parse().unwrap())
-                .await
-                .unwrap(),
+            has_creation_capacity(
+                &pool,
+                &alice,
+                &"a3.sputnik-dao.near".parse().unwrap(),
+                LIMIT
+            )
+            .await
+            .unwrap(),
             "resuming a treasury this creator already created needs no capacity"
         );
 
@@ -1106,7 +1115,9 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            !has_creation_capacity(&pool, &alice, &next, LIMIT)
+                .await
+                .unwrap(),
             "a row registered without this creator doesn't exempt the limit"
         );
 
@@ -1121,14 +1132,11 @@ mod tests {
             is_confidential: false,
         };
         let (tx, _rx) = mpsc::channel(32);
-        let err = run_creation(
-            crate::utils::test_utils::test_state(pool.clone()),
-            payload,
-            Some(alice),
-            tx,
-        )
-        .await
-        .expect_err("the limit must reject creation");
+        let mut state = crate::utils::test_utils::build_test_state(pool.clone());
+        state.env_vars.daily_treasury_creation_limit = LIMIT;
+        let err = run_creation(std::sync::Arc::new(state), payload, Some(alice), tx)
+            .await
+            .expect_err("the limit must reject creation");
         assert!(
             err.message
                 .as_deref()
