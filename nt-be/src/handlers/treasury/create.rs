@@ -27,7 +27,14 @@ use crate::{
 use super::confidential_setup;
 use super::creation_requests;
 
-pub const TREASURY_CREATE_DEPOSIT: NearToken = NearToken::from_millinear(90);
+/// Factory deposit for a public treasury. The creator controls the DAO from the
+/// first block, so anything above its locked storage is theirs to withdraw —
+/// keep this tight. A one-member DAO locks ~0.024 NEAR (2.4 KB); the rest is
+/// headroom for larger member lists.
+pub const PUBLIC_TREASURY_CREATE_DEPOSIT: NearToken = NearToken::from_millinear(40);
+/// Factory deposit for a confidential treasury. Also funds the storage of the
+/// sponsor-signed setup proposals (~0.059 NEAR locked after handover).
+pub const CONFIDENTIAL_TREASURY_CREATE_DEPOSIT: NearToken = NearToken::from_millinear(90);
 pub const REGISTERING_DAO_TIMEOUT_IN_SECS: u64 = 10;
 
 /// Total attempts for the idempotent creation flow before surfacing a terminal
@@ -616,11 +623,14 @@ async fn run_creation_inner(
         payload.payment_threshold,
     );
 
-    let creation_policy = if is_confidential {
+    let (creation_policy, create_deposit) = if is_confidential {
         let sponsor = vec![state.signer_id.clone()];
-        build_policy(&sponsor, &sponsor, &sponsor, 1, 1)
+        (
+            build_policy(&sponsor, &sponsor, &sponsor, 1, 1),
+            CONFIDENTIAL_TREASURY_CREATE_DEPOSIT,
+        )
     } else {
-        user_policy.clone()
+        (user_policy.clone(), PUBLIC_TREASURY_CREATE_DEPOSIT)
     };
 
     let payload_members = collect_payload_members(payload);
@@ -653,7 +663,7 @@ async fn run_creation_inner(
                 .call_function("create", args)
                 .transaction()
                 .max_gas()
-                .deposit(TREASURY_CREATE_DEPOSIT)
+                .deposit(create_deposit)
                 .with_signer(state.signer_id.clone(), state.signer.clone())
                 .send_to(&state.network)
                 .await
@@ -695,7 +705,7 @@ async fn run_creation_inner(
     // Only charge the creation deposit + stamp created_by_trezu_at when we
     // actually broadcast the create this run; resumes must not double-count.
     if did_create {
-        let creation_cost: BigDecimal = TREASURY_CREATE_DEPOSIT.as_yoctonear().into();
+        let creation_cost: BigDecimal = create_deposit.as_yoctonear().into();
         if let Err(e) = sqlx::query!(
             r#"
         UPDATE monitored_accounts
