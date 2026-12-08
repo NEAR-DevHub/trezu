@@ -1770,7 +1770,7 @@
         },
         "unexpectedError": "예기치 않은 오류가 발생했습니다",
         "creationFailed": "트레저리 생성에 실패했습니다. 다시 시도해 주세요.",
-        "dailyLimitReached": "트레저리는 하루에 최대 3개까지 만들 수 있습니다. 내일 다시 시도해 주세요.",
+        "dailyLimitReached": "오늘의 트레저리 생성 한도에 도달했습니다. 내일 다시 시도해 주세요.",
         "stepTitles": {
             "aboutYou": "사용자 정보",
             "details": "세부정보",

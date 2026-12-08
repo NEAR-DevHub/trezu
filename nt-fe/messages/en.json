@@ -1770,7 +1770,7 @@
         },
         "unexpectedError": "An unexpected error occurred",
         "creationFailed": "Failed to create treasury. Please try again.",
-        "dailyLimitReached": "You can create up to 3 treasuries per day. Please try again tomorrow.",
+        "dailyLimitReached": "You've reached today's treasury creation limit. Please try again tomorrow.",
         "stepTitles": {
             "aboutYou": "About You",
             "details": "Details",

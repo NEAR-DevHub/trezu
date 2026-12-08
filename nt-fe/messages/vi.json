@@ -1753,7 +1753,7 @@
         },
         "unexpectedError": "Đã xảy ra lỗi không mong muốn",
         "creationFailed": "Không thể tạo ngân quỹ. Vui lòng thử lại.",
-        "dailyLimitReached": "Bạn có thể tạo tối đa 3 ngân quỹ mỗi ngày. Vui lòng thử lại vào ngày mai.",
+        "dailyLimitReached": "Bạn đã đạt giới hạn tạo ngân quỹ hôm nay. Vui lòng thử lại vào ngày mai.",
         "stepTitles": {
             "aboutYou": "Về bạn",
             "details": "Chi tiết",

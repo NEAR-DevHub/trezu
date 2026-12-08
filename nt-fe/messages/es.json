@@ -1770,7 +1770,7 @@
         },
         "unexpectedError": "Se produjo un error inesperado",
         "creationFailed": "Error al crear la tesorería. Inténtalo de nuevo.",
-        "dailyLimitReached": "Puedes crear hasta 3 tesorerías por día. Inténtalo de nuevo mañana.",
+        "dailyLimitReached": "Has alcanzado el límite diario de creación de tesorerías. Inténtalo de nuevo mañana.",
         "stepTitles": {
             "aboutYou": "Sobre ti",
             "details": "Detalles",

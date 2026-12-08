@@ -1770,7 +1770,7 @@
         },
         "unexpectedError": "予期しないエラーが発生しました",
         "creationFailed": "トレジャリーの作成に失敗しました。もう一度お試しください。",
-        "dailyLimitReached": "トレジャリーは1日に3つまで作成できます。明日もう一度お試しください。",
+        "dailyLimitReached": "本日のトレジャリー作成上限に達しました。明日もう一度お試しください。",
         "stepTitles": {
             "aboutYou": "あなたについて",
             "details": "詳細",

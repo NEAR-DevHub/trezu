@@ -1753,7 +1753,7 @@
         },
         "unexpectedError": "发生意外错误",
         "creationFailed": "创建金库失败。请再试一次。",
-        "dailyLimitReached": "每天最多可创建 3 个金库。请明天再试。",
+        "dailyLimitReached": "您已达到今日的金库创建上限。请明天再试。",
         "stepTitles": {
             "aboutYou": "关于您",
             "details": "详情",
