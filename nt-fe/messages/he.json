@@ -1770,6 +1770,7 @@
         },
         "unexpectedError": "אירעה שגיאה בלתי צפויה",
         "creationFailed": "יצירת האוצר נכשלה. אנא נסה שוב.",
+        "dailyLimitReached": "ניתן ליצור עד 3 אוצרות ביום. אנא נסה שוב מחר.",
         "stepTitles": {
             "aboutYou": "אודותיך",
             "details": "פרטים",

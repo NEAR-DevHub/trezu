@@ -1770,6 +1770,7 @@
         },
         "unexpectedError": "Terjadi kesalahan tak terduga",
         "creationFailed": "Gagal membuat treasury. Silakan coba lagi.",
+        "dailyLimitReached": "Anda dapat membuat hingga 3 treasury per hari. Silakan coba lagi besok.",
         "stepTitles": {
             "aboutYou": "Tentang Anda",
             "details": "Detail",

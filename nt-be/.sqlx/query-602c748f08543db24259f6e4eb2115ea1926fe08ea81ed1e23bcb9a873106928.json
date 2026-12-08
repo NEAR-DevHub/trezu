@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE monitored_accounts\n        SET paid_near = paid_near + $2,\n            created_by_trezu_at = NOW(),\n            creator_account_id = COALESCE($3, creator_account_id),\n            updated_at = NOW()\n        WHERE account_id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Numeric",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "602c748f08543db24259f6e4eb2115ea1926fe08ea81ed1e23bcb9a873106928"
+}

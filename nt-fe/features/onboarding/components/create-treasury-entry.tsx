@@ -64,6 +64,11 @@ function isPermanentCreationError(message?: string): boolean {
     );
 }
 
+// The backend's per-user daily creation cap. Retrying won't help until tomorrow.
+function isDailyLimitError(message?: string): boolean {
+    return !!message?.toLowerCase().includes("daily treasury creation limit");
+}
+
 type InitialScreen = "create" | "login";
 type LoginScreenSource = "sign-in" | "connect-wallet";
 type FormValues = {
@@ -513,9 +518,18 @@ export function TreasuryOnboardingPage({
             });
         };
 
+        // The daily cap won't lift by retrying: close the modal and say why.
+        const stopOnDailyLimit = (message?: string): boolean => {
+            if (!isDailyLimitError(message)) return false;
+            setProgressOpen(false);
+            toast.error(t("dailyLimitReached"));
+            return true;
+        };
+
         // Keep the progress modal open and re-drive the flow until the backend
         // (this call or the background sweeper) finishes the treasury, then send
-        // the user straight into it. Returns false if it never completes in time.
+        // the user straight into it. Returns false if the user should land on
+        // the waitlist (it never completed in time or failed permanently).
         const recoverInSession = async (): Promise<boolean> => {
             showLoaderOnCurrentStep();
             for (
@@ -532,6 +546,7 @@ export function TreasuryOnboardingPage({
                         finishWithTreasury(result.treasuryId);
                         return true;
                     }
+                    if (stopOnDailyLimit(result.message)) return true;
                     if (isPermanentCreationError(result.message)) {
                         return false;
                     }
@@ -551,6 +566,7 @@ export function TreasuryOnboardingPage({
                 finishWithTreasury(first.treasuryId);
                 return;
             }
+            if (stopOnDailyLimit(first.message)) return;
             // A permanent error can't be resumed; otherwise the sweeper is
             // already finishing it, so try to land the user in it this session.
             if (

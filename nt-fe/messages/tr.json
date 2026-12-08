@@ -1770,6 +1770,7 @@
         },
         "unexpectedError": "Beklenmedik bir hata oluştu",
         "creationFailed": "Hazine oluşturulamadı. Lütfen tekrar deneyin.",
+        "dailyLimitReached": "Günde en fazla 3 hazine oluşturabilirsiniz. Lütfen yarın tekrar deneyin.",
         "stepTitles": {
             "aboutYou": "Hakkınızda",
             "details": "Ayrıntılar",

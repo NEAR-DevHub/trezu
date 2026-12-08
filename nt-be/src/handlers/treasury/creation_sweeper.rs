@@ -67,7 +67,7 @@ async fn resume_one(state: &Arc<AppState>, candidate: SweepCandidate) {
     let (tx, mut rx) = mpsc::channel(32);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
-    let result = run_creation(state.clone(), request, tx).await;
+    let result = run_creation(state.clone(), request, None, tx).await;
     let _ = drain.await;
 
     match result {

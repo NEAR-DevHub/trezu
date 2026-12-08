@@ -47,6 +47,9 @@ const MAX_CREATION_ATTEMPTS: u32 = 4;
 /// Cap on the exponential backoff between creation attempts.
 const MAX_CREATION_RETRY_BACKOFF_MS: u64 = 4_000;
 
+/// How many new treasuries one user may create per UTC day.
+pub const MAX_DAILY_TREASURY_CREATIONS: i64 = 3;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTreasuryRequest {
@@ -292,11 +295,28 @@ pub async fn create_treasury_stream(
         ));
     }
 
+    // The factory creates `<name>.sputnik-dao.near` from whatever name it gets,
+    // so any other ID would be created under a different account than the one
+    // we register and count against the daily limit.
+    if !payload
+        .account_id
+        .is_sub_account_of(TREASURY_FACTORY_CONTRACT_ID)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "Invalid treasury account",
+                "message": format!("The treasury account must be a direct sub-account of {TREASURY_FACTORY_CONTRACT_ID}"),
+            })),
+        ));
+    }
+
     let (tx, mut rx) = mpsc::channel::<ProgressEvent>(32);
+    let creator = auth_user.account_id;
 
     tokio::spawn(
         async move {
-            if let Err(evt) = run_creation(state, payload, tx.clone()).await {
+            if let Err(evt) = run_creation(state, payload, Some(creator), tx.clone()).await {
                 tracing::error!(
                     "Treasury creation failed: step={}, status={}, message={}",
                     evt.step,
@@ -476,12 +496,46 @@ async fn classify_treasury_account(
     }
 }
 
-/// Entry point spawned by the SSE handler. Serializes concurrent/duplicate
-/// creation attempts for the same treasury behind a Postgres advisory lock,
-/// then runs the (idempotent, resumable) creation flow.
+/// Whether `creator` may create `treasury` today. Resuming a treasury this
+/// creator already created needs no capacity: it was counted then. A row
+/// without that creator (e.g. registered through the monitored-accounts API
+/// before the DAO exists) is not exempt.
+async fn has_creation_capacity(
+    pool: &sqlx::PgPool,
+    creator: &AccountId,
+    treasury: &AccountId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM monitored_accounts
+            WHERE account_id = $2 AND creator_account_id = $1
+        )
+            OR (
+                SELECT COUNT(*) FROM monitored_accounts
+                WHERE creator_account_id = $1
+                  AND created_by_trezu_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+            ) < $3
+        "#,
+    )
+    .bind(creator.as_str())
+    .bind(treasury.as_str())
+    .bind(MAX_DAILY_TREASURY_CREATIONS)
+    .fetch_one(pool)
+    .await
+}
+
+/// Entry point for live requests (`creator` is the signed-in user) and the
+/// sweeper (`creator` is `None`). Serializes attempts behind Postgres advisory
+/// locks, then runs the (idempotent, resumable) creation flow.
+///
+/// The treasury lock stops duplicate attempts for the same treasury. The
+/// creator lock stops one user's parallel requests from all passing the daily
+/// limit check before any of them records its treasury.
 pub(crate) async fn run_creation(
     state: Arc<AppState>,
     payload: CreateTreasuryRequest,
+    creator: Option<AccountId>,
     tx: mpsc::Sender<ProgressEvent>,
 ) -> Result<(), ProgressEvent> {
     let treasury = payload.account_id.clone();
@@ -494,32 +548,86 @@ pub(crate) async fn run_creation(
         return Err(error_event(message));
     }
 
-    // Per-account advisory lock: two concurrent create-stream calls for the
-    // same treasury must not run the multi-step flow at the same time. We hold
-    // a dedicated connection for the lock's lifetime and unlock explicitly
-    // (returning a pooled connection does not release a session-level lock).
+    // We hold a dedicated connection for the locks' lifetime and unlock
+    // explicitly (returning a pooled connection does not release a
+    // session-level lock).
     let mut lock_conn = state.db_pool.acquire().await.map_err(|e| {
         tracing::error!("Failed to acquire DB connection for creation lock: {e}");
         error_event(format!("Internal error acquiring creation lock: {e}"))
     })?;
 
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1)::bigint)")
-        .bind(treasury.as_str())
-        .fetch_one(&mut *lock_conn)
-        .await
-        .unwrap_or(false);
-
-    if !locked {
-        return Err(error_event(format!(
+    let locks = std::iter::once((
+        treasury.to_string(),
+        format!(
             "Treasury creation is already in progress for {treasury}. Please wait for it to finish."
-        )));
+        ),
+    ))
+    .chain(creator.as_ref().map(|creator| {
+        (
+            format!("treasury-creator:{creator}"),
+            "Another treasury creation is already in progress for your account. Please wait for it to finish.".to_string(),
+        )
+    }));
+
+    let mut held = Vec::new();
+    let mut result = Ok(());
+    for (key, busy_message) in locks {
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1)::bigint)")
+            .bind(&key)
+            .fetch_one(&mut *lock_conn)
+            .await
+            .unwrap_or(false);
+        if !locked {
+            result = Err(error_event(busy_message));
+            break;
+        }
+        held.push(key);
+    }
+
+    if result.is_ok() {
+        result = run_creation_locked(&state, &payload, creator.as_ref(), &tx).await;
+    }
+
+    for key in held {
+        if let Err(e) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
+            .bind(&key)
+            .execute(&mut *lock_conn)
+            .await
+        {
+            tracing::warn!("Failed to release creation lock {}: {}", key, e);
+        }
+    }
+
+    result
+}
+
+async fn run_creation_locked(
+    state: &Arc<AppState>,
+    payload: &CreateTreasuryRequest,
+    creator: Option<&AccountId>,
+    tx: &mpsc::Sender<ProgressEvent>,
+) -> Result<(), ProgressEvent> {
+    let treasury = &payload.account_id;
+
+    if let Some(creator) = creator {
+        let has_capacity = has_creation_capacity(&state.db_pool, creator, treasury)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to check treasury creation capacity: {e}");
+                error_event(format!("Internal error checking creation limit: {e}"))
+            })?;
+        if !has_capacity {
+            return Err(error_event(format!(
+                "Daily treasury creation limit reached: you can create up to {MAX_DAILY_TREASURY_CREATIONS} treasuries per day (UTC). Please try again tomorrow."
+            )));
+        }
     }
 
     // Persist the creation intent so the background sweeper can resume/finish
     // this treasury if every in-request attempt below fails (or the process
     // dies). For confidential DAOs the target policy isn't recoverable from
     // chain, so this stored request is the only way to complete them later.
-    if let Err(e) = creation_requests::record_creation_started(&state.db_pool, &payload).await {
+    if let Err(e) = creation_requests::record_creation_started(&state.db_pool, payload).await {
         tracing::warn!("Failed to record creation start for {}: {}", treasury, e);
     }
 
@@ -528,7 +636,7 @@ pub(crate) async fn run_creation(
     // keeps making progress even if the client disconnects.
     let mut result = Ok(());
     for attempt in 1..=MAX_CREATION_ATTEMPTS {
-        result = run_creation_inner(&state, &payload, &tx).await;
+        result = run_creation_inner(state, payload, creator, tx).await;
 
         match &result {
             Ok(()) => break,
@@ -596,20 +704,13 @@ pub(crate) async fn run_creation(
         }
     }
 
-    if let Err(e) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
-        .bind(treasury.as_str())
-        .execute(&mut *lock_conn)
-        .await
-    {
-        tracing::warn!("Failed to release creation lock for {}: {}", treasury, e);
-    }
-
     result
 }
 
 async fn run_creation_inner(
     state: &Arc<AppState>,
     payload: &CreateTreasuryRequest,
+    creator: Option<&AccountId>,
     tx: &mpsc::Sender<ProgressEvent>,
 ) -> Result<(), ProgressEvent> {
     let treasury = payload.account_id.clone();
@@ -711,11 +812,13 @@ async fn run_creation_inner(
         UPDATE monitored_accounts
         SET paid_near = paid_near + $2,
             created_by_trezu_at = NOW(),
+            creator_account_id = COALESCE($3, creator_account_id),
             updated_at = NOW()
         WHERE account_id = $1
         "#,
             treasury.as_str(),
             creation_cost,
+            creator.map(|creator| creator.as_str()),
         )
         .execute(&state.db_pool)
         .await
@@ -955,6 +1058,121 @@ mod tests {
             message.contains("Balance after: 10 NEAR"),
             "balance should remain part of the notification"
         );
+    }
+
+    async fn seed_created_treasury(pool: &sqlx::PgPool, treasury: &str, creator: &str, at: &str) {
+        sqlx::query(&format!(
+            "INSERT INTO monitored_accounts (account_id, creator_account_id, created_by_trezu_at) VALUES ($1, $2, {at})"
+        ))
+        .bind(treasury)
+        .bind(creator)
+        .execute(pool)
+        .await
+        .expect("seed created treasury");
+    }
+
+    #[sqlx::test]
+    async fn daily_limit_blocks_new_treasuries_per_utc_day(pool: sqlx::PgPool) {
+        const TODAY: &str = "NOW()";
+        const YESTERDAY: &str =
+            "date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - INTERVAL '1 second'";
+        let alice: AccountId = "alice.near".parse().unwrap();
+        let next: AccountId = "next.sputnik-dao.near".parse().unwrap();
+
+        seed_created_treasury(&pool, "a1.sputnik-dao.near", "alice.near", TODAY).await;
+        seed_created_treasury(&pool, "a2.sputnik-dao.near", "alice.near", TODAY).await;
+        seed_created_treasury(&pool, "old.sputnik-dao.near", "alice.near", YESTERDAY).await;
+        seed_created_treasury(&pool, "b1.sputnik-dao.near", "bob.near", TODAY).await;
+        assert!(
+            has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            "yesterday's and other users' treasuries don't count"
+        );
+
+        seed_created_treasury(&pool, "a3.sputnik-dao.near", "alice.near", TODAY).await;
+        assert!(
+            !has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            "a fourth new treasury today is over the limit"
+        );
+        assert!(
+            has_creation_capacity(&pool, &alice, &"a3.sputnik-dao.near".parse().unwrap())
+                .await
+                .unwrap(),
+            "resuming a treasury this creator already created needs no capacity"
+        );
+
+        sqlx::query("INSERT INTO monitored_accounts (account_id) VALUES ($1)")
+            .bind(next.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !has_creation_capacity(&pool, &alice, &next).await.unwrap(),
+            "a row registered without this creator doesn't exempt the limit"
+        );
+
+        let payload = CreateTreasuryRequest {
+            name: "Next".to_string(),
+            account_id: next.clone(),
+            payment_threshold: 1,
+            governance_threshold: 1,
+            governors: vec![alice.clone()],
+            financiers: vec![alice.clone()],
+            requestors: vec![alice.clone()],
+            is_confidential: false,
+        };
+        let (tx, _rx) = mpsc::channel(32);
+        let err = run_creation(
+            crate::utils::test_utils::test_state(pool.clone()),
+            payload,
+            Some(alice),
+            tx,
+        )
+        .await
+        .expect_err("the limit must reject creation");
+        assert!(
+            err.message
+                .as_deref()
+                .unwrap()
+                .contains("Daily treasury creation limit reached"),
+            "unexpected error: {:?}",
+            err.message
+        );
+
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM incomplete_treasury_creations WHERE account_id = $1)",
+        )
+        .bind(next.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!recorded, "a rejected creation must not reach the sweeper");
+    }
+
+    #[sqlx::test]
+    async fn create_stream_rejects_ids_the_factory_would_rename(pool: sqlx::PgPool) {
+        use crate::utils::test_utils::{issue_auth_cookie, send, test_state};
+
+        let state = test_state(pool.clone());
+        let cookie = issue_auth_cookie(&pool, &state, "alice.near").await;
+        for account_id in ["team", "team.near", "a.team.sputnik-dao.near"] {
+            let (status, body) = send(
+                crate::routes::create_routes(state.clone()),
+                "POST",
+                "/api/treasury/create-stream".to_string(),
+                &cookie,
+                Some(json!({
+                    "name": "Team",
+                    "accountId": account_id,
+                    "paymentThreshold": 1,
+                    "governanceThreshold": 1,
+                    "governors": ["alice.near"],
+                    "financiers": ["alice.near"],
+                    "requestors": ["alice.near"],
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{account_id}: {body}");
+        }
     }
 
     #[test]
