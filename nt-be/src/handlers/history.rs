@@ -32,6 +32,7 @@ use crate::routes::{
     get_balance_changes_from_source, get_balance_changes_internal,
     resolve_balance_changes_read_source,
 };
+use crate::utils::csv::csv_field;
 use crate::utils::serde::comma_separated;
 use crate::{AppState, auth::OptionalAuthUser};
 
@@ -305,15 +306,6 @@ fn build_export_query(
     }
 }
 
-/// Quote a CSV field when it contains a comma, quote, or newline.
-fn csv_field(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
-}
-
 /// Accounting-friendly export record structure
 #[derive(Debug, Clone)]
 struct ExportRecord {
@@ -461,10 +453,10 @@ async fn generate_csv(
             record.date,
             record.time,
             record.direction,
-            record.from_address,
-            record.to_address,
-            record.asset_symbol,
-            record.asset_contract_address,
+            csv_field(&record.from_address),
+            csv_field(&record.to_address),
+            csv_field(&record.asset_symbol),
+            csv_field(&record.asset_contract_address),
             record.amount,
             record.balance_after,
             price_str,
@@ -709,13 +701,6 @@ mod tests {
         let page = paginate_recent_activity(rows, 5, 42, false);
         assert_eq!(page.total, 42);
         assert_eq!(page.data.len(), 4);
-    }
-
-    #[test]
-    fn csv_field_quotes_commas_and_embedded_quotes() {
-        assert_eq!(csv_field("rent"), "rent");
-        assert_eq!(csv_field("payroll, Q3"), "\"payroll, Q3\"");
-        assert_eq!(csv_field("says \"hi\""), "\"says \"\"hi\"\"\"");
     }
 
     #[test]
