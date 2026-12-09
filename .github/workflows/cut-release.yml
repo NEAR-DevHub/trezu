@@ -28,7 +28,10 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.commit_sha || 'main' }}
-          token: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+          # The workflow's own GITHUB_TOKEN (contents: write) pushes the release
+          # branch and creates the GitHub release in this repo. The account behind
+          # RELEASE_GITHUB_TOKEN has no write access here, so it only opens the PR
+          # from its fork (see below).
 
       - name: Capture release commit SHA
         id: release_commit
@@ -92,15 +95,40 @@ jobs:
           print(updated)
           EOF
 
-      - name: Commit render.yaml update to release branch and open PR
+      - name: Commit render.yaml update, push release branch and open PR from fork
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+          # Workflow token: pushes the release branch here and creates the release.
+          GITHUB_TOKEN: ${{ github.token }}
+          # Release bot token: read access here, write access to its own fork.
+          RELEASE_GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+          # Optional override, e.g. "some-bot/trezu". Defaults to
+          # "<release bot login>/<this repo name>".
+          RELEASE_FORK_REPO: ${{ vars.RELEASE_FORK_REPO }}
           BRANCH: ${{ steps.version.outputs.new_tag }}
           VERSION: ${{ steps.version.outputs.new_version }}
           CHANGELOGS: ${{ steps.version.outputs.changelog }}
         run: |
+          FORK_REPO="$RELEASE_FORK_REPO"
+          if [ -z "$FORK_REPO" ]; then
+            BOT_LOGIN=$(GH_TOKEN="$RELEASE_GITHUB_TOKEN" gh api user --jq .login)
+            FORK_REPO="$BOT_LOGIN/${GITHUB_REPOSITORY#*/}"
+          fi
+          FORK_OWNER="${FORK_REPO%%/*}"
+          if ! GH_TOKEN="$RELEASE_GITHUB_TOKEN" gh repo view "$FORK_REPO" --json name > /dev/null; then
+            echo "Error: fork $FORK_REPO not found. Fork $GITHUB_REPOSITORY with the release bot account or set the RELEASE_FORK_REPO variable."
+            exit 1
+          fi
+          FORK_URL="https://x-access-token:${RELEASE_GITHUB_TOKEN}@github.com/${FORK_REPO}.git"
+          # actions/checkout sets an Authorization header for github.com that
+          # would override the fork URL credentials, so clear it for fork pushes.
+          fork_git() { git -c http.https://github.com/.extraheader= "$@"; }
+
           if git ls-remote --exit-code --heads origin "$BRANCH"; then
-            echo "Error: branch $BRANCH already exists"
+            echo "Error: branch $BRANCH already exists in $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          if fork_git ls-remote --exit-code --heads "$FORK_URL" "$BRANCH"; then
+            echo "Error: branch $BRANCH already exists in $FORK_REPO"
             exit 1
           fi
           git checkout -b "$BRANCH"
@@ -110,13 +138,20 @@ jobs:
           else
             git commit -m "chore: point production deployment to $BRANCH"
           fi
+          # The release branch lives in this repo: Render deploys production from
+          # it and the GitHub release targets it.
           git push origin "$BRANCH"
-          gh pr create \
+          # The PR comes from the fork. A PR opened with GITHUB_TOKEN would not
+          # trigger CI, and the release bot cannot push here.
+          fork_git push "$FORK_URL" "$BRANCH"
+          GH_TOKEN="$RELEASE_GITHUB_TOKEN" gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
             --title "chore: point production deployment to $BRANCH" \
             --body "Automated PR to update render.yaml production branches to \`$BRANCH\`." \
             --base main \
-            --head "$BRANCH"
-          gh release create "$BRANCH" \
+            --head "$FORK_OWNER:$BRANCH"
+          GH_TOKEN="$GITHUB_TOKEN" gh release create "$BRANCH" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "v${VERSION}" \
             --target "$BRANCH" \
             --notes "$CHANGELOGS"
