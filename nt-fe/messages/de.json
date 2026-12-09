@@ -2997,6 +2997,10 @@
                 "title": "Diese Anfrage konnte nicht übermittelt werden",
                 "body": "Etwas an der Anfrage wurde nicht akzeptiert, daher wurde nichts gesendet. Laden Sie die Seite neu und versuchen Sie es erneut."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Bestätigung abgelaufen",
+                "body": "Es wurde nichts gesendet. Bitte versuchen Sie es erneut."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "Transaktion wurde nicht gesendet",
                 "body": "Das NEAR-Netzwerk antwortet gerade nicht. Es wurden keine Gelder bewegt. Versuchen Sie es in einer Minute erneut."

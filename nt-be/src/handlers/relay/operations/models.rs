@@ -8,7 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::utils::api_error::{ApiError, TxFailureReason};
+use crate::utils::api_error::{ApiError, ApiErrorCode, TxFailureReason};
 
 macro_rules! pg_enum {
     ($name:ident, $type_name:literal, { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -224,6 +224,7 @@ impl FailureCode {
             Self::Rejected(status) => ApiError::rejected_before_send(*status),
             Self::DelegateExpired => {
                 let mut error = ApiError::rejected_before_send(StatusCode::BAD_REQUEST);
+                error.code = ApiErrorCode::DelegateExpired;
                 error.retryable = true;
                 error
             }
@@ -528,6 +529,7 @@ mod tests {
         assert!(!rejected.is_alertable());
         let expired = FailureCode::DelegateExpired.api_error(None);
         assert_eq!(expired.status, StatusCode::BAD_REQUEST);
+        assert_eq!(expired.code, ApiErrorCode::DelegateExpired);
         assert!(expired.retryable);
         let on_chain =
             FailureCode::OnChain(TxFailureReason::AlreadyVoted).api_error(Some("h".to_owned()));
