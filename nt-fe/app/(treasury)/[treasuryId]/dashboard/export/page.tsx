@@ -61,6 +61,7 @@ import { ScrollContainer } from "@/components/scroll-container";
 import { toast } from "sonner";
 import { useFormatHistoryDuration } from "@/features/activity";
 import { format } from "date-fns";
+import { buildExportFilename } from "./export-filename";
 import { ExportHistoryItem } from "@/lib/api";
 import { Download, Loader2 } from "lucide-react";
 import { User } from "@/components/user";
@@ -541,8 +542,12 @@ export default function ExportActivityPage() {
             const link = document.createElement("a");
             link.href = downloadUrl;
 
-            const filename = `balance_changes_${treasuryId}_${dateRange.from.toISOString().split("T")[0]}_to_${dateRange.to.toISOString().split("T")[0]}.${documentType}`;
-            link.download = filename;
+            link.download = buildExportFilename(
+                treasuryId,
+                dateRange.from,
+                dateRange.to,
+                documentType,
+            );
 
             document.body.appendChild(link);
             link.click();
