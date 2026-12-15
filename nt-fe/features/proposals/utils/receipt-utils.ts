@@ -1,3 +1,4 @@
+import { NEAR_NETWORK_ID } from "@/constants/network-ids";
 import type {
     BatchPaymentRequestData,
     ConfidentialBulkData,
@@ -163,10 +164,18 @@ export function resolveExecutionTimestamp({
 }
 
 function toPaymentReceiptData(data: PaymentRequestData): ReceiptProposalData {
+    // A same-chain payment stores the NEAR network id ("near") as its
+    // destination, which is also native NEAR's token id. The recipient gets
+    // the token that was sent, so use that, or an FT receipt reads "NEAR".
+    const isSameChainPayment =
+        data.destinationAssetId === NEAR_NETWORK_ID && !data.depositAddress;
     return {
         variant: "payment",
         sourceTokenId: data.tokenId,
-        destinationTokenId: data.destinationAssetId,
+        destinationTokenId:
+            isSameChainPayment && data.tokenId
+                ? data.tokenId
+                : data.destinationAssetId,
         depositAddress: data.depositAddress,
         receiverAddress: data.receiver,
         sourceAmountRaw: data.amount,
