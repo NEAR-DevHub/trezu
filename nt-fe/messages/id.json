@@ -2997,6 +2997,10 @@
                 "title": "Permintaan ini tidak dapat dikirim",
                 "body": "Ada bagian dari permintaan yang tidak diterima, jadi tidak ada yang dikirim. Muat ulang halaman dan coba lagi."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Waktu persetujuan habis",
+                "body": "Tidak ada yang terkirim. Silakan coba lagi."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "Transaksi tidak terkirim",
                 "body": "Jaringan NEAR sedang tidak merespons. Tidak ada dana yang dipindahkan. Coba lagi dalam satu menit."

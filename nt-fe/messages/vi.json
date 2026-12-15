@@ -2997,6 +2997,10 @@
                 "title": "Không thể gửi yêu cầu này",
                 "body": "Có nội dung trong yêu cầu không được chấp nhận, nên chưa có gì được gửi đi. Hãy tải lại trang và thử lại."
             },
+            "DELEGATE_EXPIRED": {
+                "title": "Đã hết thời gian phê duyệt",
+                "body": "Chưa có gì được gửi đi. Vui lòng thử lại."
+            },
             "RPC_UNAVAILABLE": {
                 "title": "Giao dịch chưa được gửi",
                 "body": "Mạng NEAR hiện không phản hồi. Không có khoản tiền nào bị di chuyển. Hãy thử lại sau một phút."
