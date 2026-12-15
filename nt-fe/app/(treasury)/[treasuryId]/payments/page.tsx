@@ -949,7 +949,11 @@ export default function PaymentsPage() {
 
     const paymentNetworkFee = useMemo(() => {
         if (!liveQuote?.quote) return null;
-        const fee = computeQuoteNetworkFee(liveQuote.quote);
+        // Formatted sides only: the balance must cover the most the fee can be.
+        const fee = computeQuoteNetworkFee({
+            amountInFormatted: liveQuote.quote.amountInFormatted,
+            amountOutFormatted: liveQuote.quote.amountOutFormatted,
+        });
         return fee ? fee.replaceAll(",", "") : null;
     }, [liveQuote]);
 
