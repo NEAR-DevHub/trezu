@@ -75,16 +75,28 @@ function fromAmountRaw(rawAmount: bigint | string, decimals: number): Big {
     return Big(rawAmount.toString()).div(Big(10).pow(decimals));
 }
 
+/**
+ * Network fee of a quote. With slippage on an EXACT_OUTPUT quote `amountIn`
+ * is the most the payment can spend and `minAmountIn` the expected spend, so
+ * passing both gives the expected fee. Without them it is the most the fee
+ * can be.
+ */
 export function computeQuoteNetworkFee(
     args?: {
         amountInFormatted?: string | null;
         amountOutFormatted?: string | null;
+        amountIn?: string | null;
+        minAmountIn?: string | null;
     } | null,
 ): string | undefined {
     try {
-        const fee = Big(args?.amountInFormatted || "0").minus(
-            Big(args?.amountOutFormatted || "0"),
-        );
+        let amountIn = Big(args?.amountInFormatted || "0");
+        const maxIn = Big(args?.amountIn || "0");
+        const expectedIn = Big(args?.minAmountIn || "0");
+        if (maxIn.gt(0) && expectedIn.gt(0) && expectedIn.lt(maxIn)) {
+            amountIn = amountIn.mul(expectedIn).div(maxIn);
+        }
+        const fee = amountIn.minus(Big(args?.amountOutFormatted || "0"));
         return fee.gt(0) ? fee.toFixed() : undefined;
     } catch {
         return undefined;

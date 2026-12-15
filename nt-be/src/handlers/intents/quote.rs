@@ -141,34 +141,82 @@ pub async fn get_quote(
     auth: OptionalAuthUser,
     Json(request): Json<QuoteRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let body = build_quote_body(&state, &request);
+    let mut body = build_quote_body(&state, &request);
     // Record the injection decision on the response. The fee list 1Click
     // returns also contains its own protocol fee, so a length check is not
     // a reliable signal for callers.
     let has_app_fee: bool = body.get("appFees").is_some();
 
     // Check confidentiality when dao_id is provided
-    if let Some(dao_id) = &request.dao_id {
-        let confidential = auth
-            .verify_member_if_confidential(&state.db_pool, dao_id)
-            .await?;
-
-        if confidential {
-            let access_token = super::confidential::refresh_dao_jwt(&state, dao_id).await?;
-            let url = api_url_or_500(&state.env_vars.confidential_api_url, "v0/quote")?;
-            return OneClickClient::new(&state)
-                .post(url, &body, Some(&access_token))
-                .await
-                .map(|value| Json(with_has_app_fee(value, has_app_fee)));
+    let confidential_dao = match &request.dao_id {
+        Some(dao_id)
+            if auth
+                .verify_member_if_confidential(&state.db_pool, dao_id)
+                .await? =>
+        {
+            Some(dao_id)
         }
+        _ => None,
+    };
+    let (url, access_token) = match confidential_dao {
+        Some(dao_id) => (
+            api_url_or_500(&state.env_vars.confidential_api_url, "v0/quote")?,
+            Some(super::confidential::refresh_dao_jwt(&state, dao_id).await?),
+        ),
+        None => (
+            api_url_or_500(&state.env_vars.oneclick_api_url, "v0/quote")?,
+            state.env_vars.oneclick_jwt_token.clone(),
+        ),
+    };
+    let client = OneClickClient::new(&state);
+
+    // The withdraw fee can rise between quote and execution. With no slippage
+    // 1Click then holds the payment until the quote deadline, so a dry quote
+    // reads the fee first and the live quote gets room for it to rise.
+    if needs_withdrawal_slippage(&request) {
+        let mut dry_body = body.clone();
+        dry_body["dry"] = serde_json::json!(true);
+        let dry = client
+            .post(url.clone(), &dry_body, access_token.as_deref())
+            .await?;
+        body["slippageTolerance"] = serde_json::json!(withdrawal_slippage_bps(&dry["quote"]));
     }
 
-    let url = api_url_or_500(&state.env_vars.oneclick_api_url, "v0/quote")?;
-    let access_token = state.env_vars.oneclick_jwt_token.as_deref();
-    OneClickClient::new(&state)
-        .post(url, &body, access_token)
+    client
+        .post(url, &body, access_token.as_deref())
         .await
         .map(|value| Json(with_has_app_fee(value, has_app_fee)))
+}
+
+/// Upper bound, so a small payment does not get an outsized tolerance.
+const MAX_WITHDRAWAL_SLIPPAGE_BPS: u32 = 500;
+
+/// Live payment quotes that leave Intents. Not `origin != destination`: a
+/// same-asset withdrawal (Tron USDT to Tron) pays the withdraw fee too.
+fn needs_withdrawal_slippage(request: &QuoteRequest) -> bool {
+    request.is_payment.unwrap_or(false)
+        && request.dry != Some(true)
+        && request
+            .recipient_type
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("DESTINATION_CHAIN"))
+}
+
+/// Basis points that leave room for the withdraw fee to double, never more
+/// than about $1 of the payment or the cap. A fee-free route gets none.
+fn withdrawal_slippage_bps(quote: &Value) -> u32 {
+    let positive = |field: &str| {
+        quote[field]
+            .as_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+    };
+    let twice_fee = match (positive("withdrawFee"), positive("amountOut")) {
+        (Some(fee), Some(amount_out)) => 2.0 * fee / amount_out,
+        _ => 0.0,
+    };
+    let one_dollar = positive("amountOutUsd").map_or(f64::INFINITY, |usd| 1.0 / usd);
+    ((twice_fee.min(one_dollar) * 10_000.0).ceil() as u32).min(MAX_WITHDRAWAL_SLIPPAGE_BPS)
 }
 
 fn with_has_app_fee(mut value: Value, has_app_fee: bool) -> Value {
@@ -182,7 +230,7 @@ fn with_has_app_fee(mut value: Value, has_app_fee: bool) -> Value {
 mod tests {
     use super::*;
     use crate::utils::env::EnvVars;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     async fn create_test_state(
@@ -289,6 +337,48 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn withdrawal_slippage_is_twice_the_fee_up_to_one_dollar() {
+        let bps = |fee: &str, amount_out: &str, usd: &str| {
+            withdrawal_slippage_bps(&serde_json::json!({
+                "withdrawFee": fee,
+                "amountOut": amount_out,
+                "amountOutUsd": usd,
+            }))
+        };
+        // 2,000 USDT to Tron, fee 2.89: twice the fee is over $1.
+        assert_eq!(bps("2894842", "2000000000", "1998.17"), 6);
+        // 100 USDC to NEAR, fee 0.004: twice the fee is under a cent.
+        assert_eq!(bps("4000", "100000000", "100.0"), 1);
+        // 5 USDC to Ethereum, fee 0.60: capped at 5%.
+        assert_eq!(bps("600000", "5000000", "5.0"), 500);
+        // wNEAR to NEAR has no fee.
+        assert_eq!(bps("0", "5000000000000000000000000", "13.05"), 0);
+        assert_eq!(withdrawal_slippage_bps(&Value::Null), 0);
+    }
+
+    #[test]
+    fn only_live_payment_withdrawals_get_slippage() {
+        let tron_usdt = "nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near";
+        let withdrawal = QuoteRequest {
+            dry: Some(false),
+            ..quote_request(tron_usdt, tron_usdt, Some(true))
+        };
+        assert!(needs_withdrawal_slippage(&withdrawal));
+        assert!(!needs_withdrawal_slippage(&QuoteRequest {
+            dry: Some(true),
+            ..withdrawal.clone()
+        }));
+        assert!(!needs_withdrawal_slippage(&QuoteRequest {
+            is_payment: None,
+            ..withdrawal.clone()
+        }));
+        assert!(!needs_withdrawal_slippage(&QuoteRequest {
+            recipient_type: Some("CONFIDENTIAL_INTENTS".to_string()),
+            ..withdrawal
+        }));
+    }
+
     /// Realistic mock response based on actual 1click API response
     /// Captured from: POST https://1click.chaindefuser.com/v0/quote
     fn create_realistic_quote_response() -> serde_json::Value {
@@ -360,6 +450,49 @@ mod tests {
         assert!(response.0.get("signature").is_some());
         assert!(response.0.get("timestamp").is_some());
         assert!(response.0.get("correlationId").is_some());
+    }
+
+    #[tokio::test]
+    async fn live_payment_withdrawal_quotes_dry_first_then_sends_the_slippage() {
+        let tron_usdt = "nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near";
+        let mock_server = MockServer::start().await;
+        // 2,000 USDT with a 2.89 fee: twice the fee is over $1, so 6 bps.
+        Mock::given(method("POST"))
+            .and(path("/v0/quote"))
+            .and(body_partial_json(
+                serde_json::json!({ "dry": true, "slippageTolerance": 0 }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "quote": {
+                    "withdrawFee": "2894842",
+                    "amountOut": "2000000000",
+                    "amountOutUsd": "1998.17",
+                }
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v0/quote"))
+            .and(body_partial_json(
+                serde_json::json!({ "dry": false, "slippageTolerance": 6 }),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(create_realistic_quote_response()),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let state = create_test_state(&mock_server.uri(), None).await;
+        let request = QuoteRequest {
+            dry: Some(false),
+            slippage_tolerance: Some(0),
+            ..quote_request(tron_usdt, tron_usdt, Some(true))
+        };
+
+        let result = get_quote(State(state), OptionalAuthUser(None), Json(request)).await;
+        assert!(result.is_ok());
     }
 
     #[tokio::test]
