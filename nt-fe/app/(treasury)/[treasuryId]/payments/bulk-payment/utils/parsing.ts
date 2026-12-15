@@ -335,6 +335,42 @@ function validateRecipientAddress(
 }
 
 /**
+ * Pick the amount text out of a split row.
+ *
+ * An unquoted amount that contains the delimiter ("2,500.75" split on commas
+ * into "2" and "500.75") has to be glued back together, but any other trailing
+ * column (a memo, invoice number or note) must not be: gluing "1,001" onto a
+ * "1" amount silently turns 1 USDC into 1,001 USDC. Only continuation cells
+ * that look like the rest of a number are joined; anything else is ignored.
+ */
+export function extractAmountCell(row: string[], amountIdx: number): string {
+    const first = (row[amountIdx] ?? "").trim();
+    const rest = row.slice(amountIdx + 1).filter((p) => p && p.trim());
+    if (rest.length === 0) return first;
+
+    // A memo is usually written "recipient, amount, memo" with a space after
+    // each delimiter, whereas a number split by the delimiter has none.
+    if (rest.some((p) => p !== p.trim())) return first;
+
+    const numberPart = first.replace(/\s*[A-Za-z]+$/, "");
+    // "2" + "500.75", "1" + "000" + "000": thousands groups of exactly 3 digits.
+    const thousands =
+        /^\d{1,3}$/.test(numberPart) &&
+        rest.every((p, i) =>
+            i === rest.length - 1
+                ? /^\d{3}(\.\d+)?$/.test(p)
+                : /^\d{3}$/.test(p),
+        );
+    // "2" + "5" (decimal comma), "1.000" + "50" (dot thousands, comma decimal).
+    const decimalComma =
+        rest.length === 1 &&
+        /^\d+$/.test(rest[0]) &&
+        (/^\d+$/.test(numberPart) || /^\d{1,3}(\.\d{3})+$/.test(numberPart));
+
+    return thousands || decimalComma ? [first, ...rest].join(",") : first;
+}
+
+/**
  * Parse payment data from CSV rows
  */
 export function parsePaymentData(
@@ -380,13 +416,7 @@ export function parsePaymentData(
 
         const recipient = (row[recipientIdx] || "").trim();
 
-        // Join all remaining columns as the amount (handles cases like "2,500.75" split by comma delimiter)
-        // This way "dave.near,2,500.75" which gets split to ["dave.near", "2", "500.75"]
-        // will be reconstructed as "2,500.75"
-        const amountParts = row
-            .slice(amountIdx)
-            .filter((part) => part && part.trim());
-        const amountStr = amountParts.join(",").trim();
+        const amountStr = extractAmountCell(row, amountIdx);
 
         // Validate that both recipient and amount exist
         if (!recipient) {
