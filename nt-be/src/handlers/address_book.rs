@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::{AppState, auth::AuthUser};
+use crate::{AppState, auth::AuthUser, utils::csv::csv_field};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -310,14 +310,6 @@ pub async fn export_address_book(
         })?,
     };
 
-    fn csv_escape(s: &str) -> String {
-        if s.contains(',') || s.contains('"') || s.contains('\n') {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s.to_string()
-        }
-    }
-
     let mut csv = String::from("Name,Address,Networks,Note,Created By,Created At\n");
     for row in &rows {
         let networks = row.networks.join("|");
@@ -325,11 +317,11 @@ pub async fn export_address_book(
         let created_by = row.created_by_wallet.as_deref().unwrap_or("");
         csv.push_str(&format!(
             "{},{},{},{},{},{}\n",
-            csv_escape(&row.name),
-            csv_escape(&row.address),
-            csv_escape(&networks),
-            csv_escape(note),
-            csv_escape(created_by),
+            csv_field(&row.name),
+            csv_field(&row.address),
+            csv_field(&networks),
+            csv_field(note),
+            csv_field(created_by),
             row.created_at.format("%Y-%m-%dT%H:%M:%SZ"),
         ));
     }
