@@ -65,6 +65,21 @@ describe("toAppError", () => {
         });
     });
 
+    test("reads a low-balance treasury's daily sponsorship limit", () => {
+        const error = toAppError(
+            axiosError(429, {
+                error: {
+                    code: "SPONSOR_DAILY_LIMIT",
+                    funds_state: "not_sent",
+                    retryable: false,
+                    details: {},
+                },
+            }),
+        );
+        expect(error.code).toBe("SPONSOR_DAILY_LIMIT");
+        expect(error.fundsState).toBe("not_sent");
+    });
+
     test("keeps an unknown outcome as unknown", () => {
         const error = toAppError(
             axiosError(504, {

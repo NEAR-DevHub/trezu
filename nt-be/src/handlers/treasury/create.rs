@@ -282,6 +282,26 @@ pub async fn create_treasury_stream(
     // proposals). Only allow a signed-in caller who is actually one of the new
     // DAO's members to trigger that spend — otherwise the endpoint is an
     // anonymous drain on the sponsor wallet.
+    match crate::handlers::relay::sponsor::guard::active_block(
+        &state.db_pool,
+        None,
+        Some(auth_user.account_id.as_str()),
+    )
+    .await
+    {
+        Ok(Some(reason)) => {
+            tracing::warn!(%reason, "Denied treasury creation: sponsor block");
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "Treasuries can't be created from this account",
+                })),
+            ));
+        }
+        Ok(None) => {}
+        // Fail open: a database hiccup must not stop treasury creation.
+        Err(error) => tracing::error!(%error, "Failed to read sponsor blocks"),
+    }
     if !caller_is_member(&payload, auth_user.account_id.as_str()) {
         return Err((
             StatusCode::FORBIDDEN,

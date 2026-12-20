@@ -2989,6 +2989,10 @@
                 "title": "Trezu tidak dapat menanggung biaya untuk tindakan ini",
                 "body": "Treasury ini telah memakai semua transaksi bersponsor dalam paketnya, jadi tidak ada yang dikirim. Tingkatkan paket untuk melanjutkan."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Batas harian tindakan bersponsor tercapai",
+                "body": "Treasury dengan saldo kecil mendapat jumlah tindakan bersponsor yang terbatas setiap hari, dan treasury ini sudah memakai jatah hari ini, jadi tidak ada yang dikirim. Tambahkan dana ke treasury untuk melanjutkan sekarang, atau coba lagi nanti."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Anda tidak dapat melakukan tindakan ini",
                 "body": "Peran Anda di treasury ini tidak mengizinkannya. Tidak ada yang dikirim."

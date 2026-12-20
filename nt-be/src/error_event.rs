@@ -148,6 +148,7 @@ pub enum ErrorCode {
     RelaySubmissionManualReview,
     RelayReconciliationStalled,
     RelayQueueStalled,
+    SponsorAbuseBlocked,
     RelayConfirmedUnexpectedFailure,
     // ── p3: coded former raw `tracing::error!` sites (Sentry-only, low signal) ──
     AddressBookFailed,
@@ -386,6 +387,13 @@ impl ErrorCode {
                 surface: S::BackgroundJob,
                 dependency: Some(D::NearRpc),
                 title: "background job / relay reconciliation / oldest unresolved transaction older than ten minutes",
+            },
+            C::SponsorAbuseBlocked => EventSpec {
+                code: "SPONSOR_ABUSE_BLOCKED",
+                priority: P::P1,
+                surface: S::BackgroundJob,
+                dependency: None,
+                title: "background job / relay sponsor guard / treasury went over its sponsored spend limit — treasury, its accounts and addresses blocked",
             },
             C::RelayQueueStalled => EventSpec {
                 code: "RELAY_QUEUE_STALLED",
@@ -844,6 +852,7 @@ impl ErrorCode {
         ErrorCode::RelaySubmissionManualReview,
         ErrorCode::RelayReconciliationStalled,
         ErrorCode::RelayQueueStalled,
+        ErrorCode::SponsorAbuseBlocked,
         ErrorCode::RelayConfirmedUnexpectedFailure,
         ErrorCode::AddressBookFailed,
         ErrorCode::BalanceChangesApiFailed,

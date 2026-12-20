@@ -1382,11 +1382,22 @@ pub async fn get_user_assets(
         .verify_member_if_confidential(&state.db_pool, &params.account_id)
         .await?;
 
+    let all_simplified_tokens = cached_account_assets(&state, &account, is_confidential).await?;
+    Ok(Json(all_simplified_tokens))
+}
+
+/// `account`'s assets as the app lists them (confidential balances for a
+/// confidential treasury), cached for the short-term tier under the key the
+/// assets endpoint uses, so either caller reuses the other's result.
+pub async fn cached_account_assets(
+    state: &Arc<AppState>,
+    account: &AccountId,
+    is_confidential: bool,
+) -> Result<Vec<SimplifiedToken>, (StatusCode, String)> {
     let cache_key = format!("{}-user-assets", account);
     let state_clone = state.clone();
     let account_clone = account.clone();
-
-    let all_simplified_tokens = state
+    state
         .cache
         .cached(CacheTier::ShortTerm, cache_key, async move {
             let scope = if is_confidential {
@@ -1398,11 +1409,11 @@ pub async fn get_user_assets(
                 .acquire()
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            compute_user_assets(&state_clone, &account_clone, scope).await
+            // Boxed: inlined, this future overflows the test thread's stack in
+            // debug builds once the relay guard awaits it.
+            Box::pin(compute_user_assets(&state_clone, &account_clone, scope)).await
         })
-        .await?;
-
-    Ok(Json(all_simplified_tokens))
+        .await
 }
 
 /// Liquid public balances of a confidential treasury: funds that landed on

@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ApiErrorCode {
     SponsorshipNotAvailable,
+    /// A treasury with a low balance used its sponsored actions for the last
+    /// 24 hours (`relay::sponsor::guard::low_balance_refusal`).
+    SponsorDailyLimit,
     NotAuthorized,
     RequestRejected,
     RpcUnavailable,
@@ -129,6 +132,19 @@ struct ApiErrorEnvelope<'a> {
 }
 
 impl ApiError {
+    /// A low-balance treasury's daily sponsored actions are used up. Nothing
+    /// was sent; it isn't retryable until the day rolls on or the treasury
+    /// holds more.
+    pub fn sponsor_daily_limit() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: ApiErrorCode::SponsorDailyLimit,
+            funds_state: FundsState::NotSent,
+            retryable: false,
+            details: ErrorDetails::default(),
+        }
+    }
+
     /// A failure before anything was broadcast, classified by HTTP status.
     pub fn rejected_before_send(status: StatusCode) -> Self {
         let (code, retryable) = match status {

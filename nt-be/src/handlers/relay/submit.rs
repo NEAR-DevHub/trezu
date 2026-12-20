@@ -2,7 +2,12 @@
 
 use std::sync::Arc;
 
-use axum::{Json, extract::State, http::StatusCode, response::Response};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
 
 use crate::{
     AppState,
@@ -11,6 +16,7 @@ use crate::{
         operations::{self, models::RelayProposalType},
         parse::{self, RelayError, RelayRequest, error_response},
     },
+    utils::client_ip::client_ip,
 };
 
 /// Relay a sponsored delegate action to the NEAR network.
@@ -33,6 +39,7 @@ use crate::{
 pub async fn relay_delegate_action(
     State(state): State<Arc<AppState>>,
     auth_user: AuthUser,
+    headers: HeaderMap,
     Json(relay_request): Json<RelayRequest>,
 ) -> Result<Response, RelayError> {
     let RelayRequest {
@@ -58,6 +65,7 @@ pub async fn relay_delegate_action(
         raw_signed_delegate_action.0,
         parsed,
         RelayProposalType::from_hint(proposal_type.as_deref(), address_book_payment),
+        client_ip(&headers),
     )
     .await
 }

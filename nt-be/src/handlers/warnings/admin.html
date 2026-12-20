@@ -382,6 +382,7 @@
     <button class="tab active" data-tab="warnings">Warnings</button>
     <button class="tab" data-tab="audit">Audit Log</button>
     <button class="tab" data-tab="apicontrols">API Controls</button>
+    <button class="tab" data-tab="sponsorblocks">Sponsor Blocks</button>
   </nav>
   <main>
     <div id="error" class="error hidden"></div>
@@ -479,6 +480,78 @@
           <span id="route-audit-page-info" class="meta"></span>
         </div>
         <div id="route-audit-list" class="audit-list"></div>
+      </div>
+    </section>
+
+    <!-- ── Sponsor Blocks ───────────────────────────────────────────── -->
+    <section id="panel-sponsorblocks" class="panel">
+      <p class="meta" style="margin:0 0 1rem">
+        The sponsor stops paying for a blocked treasury's relays (proposals, votes, storage and token registrations).
+        A blocked account can't relay for any treasury or create one.
+        A blocked IP address or network can't use the app or its API at all: every request from it gets 403, except health checks and these admin pages.
+        The relay guard adds blocks automatically when a treasury goes over its spend limit.
+        A treasury switched off in <code>monitored_accounts</code> (<code>enabled = false</code>) is refused too; it isn't listed here.
+      </p>
+      <div class="toolbar" style="margin-bottom:1rem;gap:0.5rem;flex-wrap:wrap;align-items:center">
+        <button class="secondary" id="btn-add-sponsor-block">+ Block</button>
+        <button class="secondary" id="btn-refresh-sponsor-blocks">Refresh</button>
+      </div>
+
+      <div id="sponsor-block-form-shell" class="hidden" style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1.25rem;margin-bottom:1.5rem">
+        <h3 style="margin:0 0 1rem">Add a block</h3>
+        <div style="display:grid;gap:0.75rem;max-width:600px">
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            What to block
+            <select id="sb-kind">
+              <option value="treasury">Treasury (DAO account)</option>
+              <option value="account">Member account</option>
+              <option value="network">IP address or network</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            <span id="sb-target-label">Treasury</span>
+            <input id="sb-target" type="text" style="font-family:monospace;font-size:0.85rem">
+            <span id="sb-target-hint" class="meta" style="font-size:0.8rem"></span>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Reason (required)
+            <input id="sb-reason" type="text" placeholder="e.g. Spam proposals draining the sponsor" style="font-size:0.9rem">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Expires at (UTC, optional; empty blocks until lifted)
+            <input id="sb-expires-at" type="datetime-local" style="font-size:0.9rem">
+          </label>
+          <div style="display:flex;gap:0.75rem;margin-top:0.25rem">
+            <button class="danger" id="btn-sb-save">Block</button>
+            <button class="secondary" id="btn-sb-cancel">Cancel</button>
+          </div>
+          <div id="sb-error" class="error hidden"></div>
+        </div>
+      </div>
+
+      <div id="sponsor-blocks-loading" class="loading-state">Loading…</div>
+      <div id="sponsor-blocks-content" class="hidden">
+        <h3 style="margin:0 0 0.75rem;font-size:1rem">Active blocks</h3>
+        <p id="sponsor-blocks-empty" class="meta hidden" style="text-align:center;padding:1.5rem 0">Nothing is blocked.</p>
+        <div style="overflow-x:auto">
+          <table id="sponsor-blocks-table" class="hidden" style="width:100%;border-collapse:collapse;font-size:0.9rem;margin-bottom:2rem">
+            <thead>
+              <tr style="text-align:left;border-bottom:1px solid var(--border)">
+                <th style="padding:0.4rem 0.75rem">Type</th>
+                <th style="padding:0.4rem 0.75rem">Blocked</th>
+                <th style="padding:0.4rem 0.75rem">Reason</th>
+                <th style="padding:0.4rem 0.75rem">Since</th>
+                <th style="padding:0.4rem 0.75rem">Expires</th>
+                <th style="padding:0.4rem 0.75rem">By</th>
+                <th style="padding:0.4rem 0.75rem"></th>
+              </tr>
+            </thead>
+            <tbody id="sponsor-blocks-body"></tbody>
+          </table>
+        </div>
+
+        <h3 style="margin:1.25rem 0 0.75rem;font-size:1rem">History <span class="meta" style="font-weight:normal">(latest 50 lifted or expired)</span></h3>
+        <div id="sponsor-blocks-history" class="audit-list"></div>
       </div>
     </section>
   </main>
@@ -3013,6 +3086,7 @@
         }
         if (btn.dataset.tab === 'audit') loadAudit();
         if (btn.dataset.tab === 'apicontrols') loadControls();
+        if (btn.dataset.tab === 'sponsorblocks') loadSponsorBlocks();
       });
     });
 
@@ -3279,6 +3353,146 @@
     document.getElementById('ctrl-route').addEventListener('change', populateMethodDropdown);
 
     // Note: the tab click handler above already fires loadControls via data-tab='apicontrols'
+
+    // ─── Sponsor Blocks ────────────────────────────────────────────────────────
+    let sponsorBlocks = { active: [], history: [] };
+
+    const SPONSOR_BLOCK_KINDS = {
+      treasury: { label: 'Treasury', placeholder: 'example.sputnik-dao.near',
+        hint: 'Its relays are refused, whoever signs them.' },
+      account: { label: 'Member account', placeholder: 'member.near',
+        hint: 'Refused for every treasury, and can\'t create treasuries.' },
+      network: { label: 'IP address or network', placeholder: '203.0.113.7 or 2001:db8:1:2::/64',
+        hint: 'An IPv6 address blocks its whole /64. Networks wider than /16 (IPv4) or /32 (IPv6) are refused.' },
+    };
+
+    async function loadSponsorBlocks() {
+      document.getElementById('sponsor-blocks-loading').classList.remove('hidden');
+      document.getElementById('sponsor-blocks-content').classList.add('hidden');
+      try {
+        sponsorBlocks = await api('/internal/api/sponsor-blocks');
+        renderSponsorBlocks();
+      } catch(e) {
+        showPageError('Failed to load sponsor blocks: ' + (e?.message || e));
+      } finally {
+        document.getElementById('sponsor-blocks-loading').classList.add('hidden');
+        document.getElementById('sponsor-blocks-content').classList.remove('hidden');
+      }
+    }
+
+    function sponsorBlockAuthor(b) {
+      return b.createdBy || 'automatic';
+    }
+
+    function renderSponsorBlocks() {
+      const active = sponsorBlocks.active || [];
+      const tbody = document.getElementById('sponsor-blocks-body');
+      const table = document.getElementById('sponsor-blocks-table');
+      const empty = document.getElementById('sponsor-blocks-empty');
+      tbody.innerHTML = '';
+      table.classList.toggle('hidden', active.length === 0);
+      empty.classList.toggle('hidden', active.length !== 0);
+      active.forEach(b => {
+        const tr = document.createElement('tr');
+        tr.style.borderBottom = '1px solid var(--border)';
+        tr.innerHTML = `
+          <td style="padding:0.5rem 0.75rem">${escapeHtml(SPONSOR_BLOCK_KINDS[b.kind]?.label || b.kind)}</td>
+          <td style="padding:0.5rem 0.75rem;font-family:monospace;font-size:0.82rem;white-space:nowrap">${escapeHtml(b.target)}</td>
+          <td style="padding:0.5rem 0.75rem">${escapeHtml(b.reason)}</td>
+          <td style="padding:0.5rem 0.75rem;white-space:nowrap">${escapeHtml(fmtDate(b.createdAt))}</td>
+          <td style="padding:0.5rem 0.75rem;white-space:nowrap">${b.expiresAt ? escapeHtml(fmtDate(b.expiresAt)) : 'Until lifted'}</td>
+          <td style="padding:0.5rem 0.75rem;white-space:nowrap">${escapeHtml(sponsorBlockAuthor(b))}</td>
+          <td style="padding:0.5rem 0.75rem">
+            <button class="secondary" style="font-size:0.8rem;padding:0.2rem 0.6rem">Lift</button>
+          </td>`;
+        tr.querySelector('button').addEventListener('click', () => liftSponsorBlock(b));
+        tbody.appendChild(tr);
+      });
+
+      const history = sponsorBlocks.history || [];
+      document.getElementById('sponsor-blocks-history').innerHTML = history.map(b => {
+        const lifted = !!b.liftedAt;
+        const ended = lifted
+          ? `Lifted by ${escapeHtml(b.liftedBy || 'admin')} · ${escapeHtml(fmtDate(b.liftedAt))}`
+          : `Expired · ${escapeHtml(fmtDate(b.expiresAt))}`;
+        return `
+          <article class="card audit-card activated">
+            <div class="audit-card-header">
+              <h3>${escapeHtml(SPONSOR_BLOCK_KINDS[b.kind]?.label || b.kind)} · ${escapeHtml(b.target)}</h3>
+              <span class="audit-action-tag">${lifted ? 'Lifted' : 'Expired'}</span>
+            </div>
+            <div class="audit-actor meta">${ended}</div>
+            <div class="audit-meta">
+              <span><b>Reason:</b> ${escapeHtml(b.reason)}</span>
+              <span><b>Blocked:</b> ${escapeHtml(sponsorBlockAuthor(b))} · ${escapeHtml(fmtDate(b.createdAt))}</span>
+            </div>
+          </article>`;
+      }).join('') || '<p class="meta">No lifted or expired blocks.</p>';
+    }
+
+    function updateSponsorBlockKind() {
+      const kind = SPONSOR_BLOCK_KINDS[document.getElementById('sb-kind').value];
+      document.getElementById('sb-target-label').textContent = kind.label;
+      document.getElementById('sb-target').placeholder = kind.placeholder;
+      document.getElementById('sb-target-hint').textContent = kind.hint;
+    }
+
+    function showSponsorBlockForm() {
+      document.getElementById('sb-target').value = '';
+      document.getElementById('sb-reason').value = '';
+      document.getElementById('sb-expires-at').value = '';
+      document.getElementById('sb-error').classList.add('hidden');
+      updateSponsorBlockKind();
+      document.getElementById('sponsor-block-form-shell').classList.remove('hidden');
+      document.getElementById('sb-target').focus();
+    }
+
+    function hideSponsorBlockForm() {
+      document.getElementById('sponsor-block-form-shell').classList.add('hidden');
+    }
+
+    async function saveSponsorBlock() {
+      const kind = document.getElementById('sb-kind').value;
+      const target = document.getElementById('sb-target').value.trim();
+      const reason = document.getElementById('sb-reason').value.trim();
+      const expiresInput = document.getElementById('sb-expires-at').value;
+      const errEl = document.getElementById('sb-error');
+      const fail = msg => { errEl.textContent = msg; errEl.classList.remove('hidden'); };
+      if (!target) return fail('Enter what to block.');
+      if (!reason) return fail('Reason is required.');
+      const label = SPONSOR_BLOCK_KINDS[kind].label.toLowerCase();
+      const effect = kind === 'network'
+        ? 'from using the app and API (every request gets 403)'
+        : 'from sponsored transactions';
+      if (!confirm(`Block ${label} ${target} ${effect}?`)) return;
+      try {
+        await api('/internal/api/sponsor-blocks', {
+          method: 'POST',
+          body: JSON.stringify({ kind, target, reason, expiresAt: expiresInput ? fromUTCInput(expiresInput) : null }),
+        });
+        hideSponsorBlockForm();
+        loadSponsorBlocks();
+      } catch(e) {
+        fail('Error: ' + (e?.message || e));
+      }
+    }
+
+    async function liftSponsorBlock(b) {
+      const label = (SPONSOR_BLOCK_KINDS[b.kind]?.label || b.kind).toLowerCase();
+      if (!confirm(`Lift the block on ${label} ${b.target}? The sponsor will pay for it again.`)) return;
+      try {
+        await api(`/internal/api/sponsor-blocks/${b.id}/lift`, { method: 'POST' });
+        loadSponsorBlocks();
+      } catch(e) {
+        showPageError('Failed to lift the block: ' + (e?.message || e));
+      }
+    }
+
+    document.getElementById('btn-add-sponsor-block').addEventListener('click', showSponsorBlockForm);
+    document.getElementById('btn-refresh-sponsor-blocks').addEventListener('click', loadSponsorBlocks);
+    document.getElementById('btn-sb-cancel').addEventListener('click', hideSponsorBlockForm);
+    document.getElementById('btn-sb-save').addEventListener('click', saveSponsorBlock);
+    document.getElementById('sb-kind').addEventListener('change', updateSponsorBlockKind);
   </script>
 </body>
 </html>

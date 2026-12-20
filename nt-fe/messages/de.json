@@ -2989,6 +2989,10 @@
                 "title": "Trezu kann die Gebühr für diese Aktion nicht übernehmen",
                 "body": "Diese Treasury hat alle gesponserten Transaktionen ihres Plans aufgebraucht, daher wurde nichts gesendet. Führen Sie ein Upgrade des Plans durch, um fortzufahren."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Tageslimit für gesponserte Aktionen erreicht",
+                "body": "Treasuries mit geringem Guthaben erhalten pro Tag nur eine begrenzte Zahl gesponserter Aktionen. Diese Treasury hat ihr heutiges Kontingent aufgebraucht, daher wurde nichts gesendet. Lade Guthaben auf, um sofort weiterzumachen, oder versuche es später erneut."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Sie können diese Aktion nicht ausführen",
                 "body": "Ihre Rolle in dieser Treasury erlaubt das nicht. Es wurde nichts gesendet."
