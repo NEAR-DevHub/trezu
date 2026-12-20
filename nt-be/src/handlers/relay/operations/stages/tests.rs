@@ -1047,3 +1047,139 @@ async fn a_broadcast_unresolved_for_half_an_hour_is_parked_once(pool: PgPool) {
         "a parked operation's transaction no longer counts as a stalled reconciliation"
     );
 }
+
+#[sqlx::test]
+async fn authorize_blocks_a_treasury_over_its_sponsor_spend_limit(pool: PgPool) {
+    let world = World::start(pool).await;
+    let process = world.process();
+    // An earlier relay already took the treasury's whole hourly allowance.
+    let earlier = world
+        .submit(OperationKind::AddProposal, b"earlier".to_vec())
+        .await;
+    sqlx::query(
+        "INSERT INTO relay_transactions (id, operation_id, step_key, state, public_key, nonce, valid_until_height, tx_hash, signed_tx, spend_yocto, broadcast_at)
+         VALUES ($1, $2, 'storage_topup', 'succeeded', 'ed25519:earlier', 1, 1, 'earlier', '\\x00', $3::numeric, NOW())",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(earlier)
+    .bind(
+        process
+            .state
+            .env_vars
+            .sponsor_treasury_hourly_limit
+            .as_yoctonear()
+            .to_string(),
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+
+    let id = world
+        .submit(OperationKind::AddProposal, add_proposal())
+        .await;
+    let claim = world.claim(&process, id).await;
+    let Ok(StageResult::Done(completion)) = claim.stage(&process).await else {
+        panic!("going over the limit is a refusal");
+    };
+    assert!(matches!(
+        completion.outcome,
+        OperationOutcome::Failed {
+            failure_code: FailureCode::Rejected(axum::http::StatusCode::FORBIDDEN),
+            ..
+        }
+    ));
+    assert_eq!(world.credits().await, 5, "a refusal takes no credit");
+    assert!(
+        world.transactions(id).await.is_empty(),
+        "nothing was signed"
+    );
+    let blocked: Vec<String> = sqlx::query_scalar(
+        "SELECT COALESCE(treasury_id, account_id) FROM sponsor_blocks ORDER BY id",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(blocked, vec![DAO.to_owned(), USER.to_owned()]);
+}
+
+#[sqlx::test]
+async fn authorize_refuses_a_treasury_an_operator_disabled(pool: PgPool) {
+    let world = World::start(pool).await;
+    let process = world.process();
+    sqlx::query("UPDATE monitored_accounts SET enabled = false WHERE account_id = $1")
+        .bind(DAO)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+
+    let id = world
+        .submit(OperationKind::AddProposal, add_proposal())
+        .await;
+    let claim = world.claim(&process, id).await;
+    let Ok(StageResult::Done(completion)) = claim.stage(&process).await else {
+        panic!("a disabled treasury is refused");
+    };
+    assert!(matches!(
+        completion.outcome,
+        OperationOutcome::Failed {
+            failure_code: FailureCode::Rejected(axum::http::StatusCode::FORBIDDEN),
+            ..
+        }
+    ));
+    assert_eq!(world.credits().await, 5, "a refusal takes no credit");
+    assert!(
+        world.transactions(id).await.is_empty(),
+        "nothing was signed"
+    );
+    let blocks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sponsor_blocks")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(blocks, 0, "disabling isn't an abuse block");
+}
+
+#[sqlx::test]
+async fn authorize_refuses_a_low_balance_treasury_over_its_daily_actions(pool: PgPool) {
+    let world = World::start(pool).await;
+    let process = world.process();
+    crate::handlers::relay::sponsor::guard::tests::cache_balance_usd(&process.state, DAO, 20).await;
+    // Ten earlier relays got past authorization in the last day.
+    for i in 0..10u8 {
+        let earlier = world
+            .submit(OperationKind::AddProposal, vec![b'e', i])
+            .await;
+        sqlx::query(
+            "UPDATE relay_operations SET stage = 'settle', state = 'succeeded' WHERE id = $1",
+        )
+        .bind(earlier)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    }
+
+    let id = world
+        .submit(OperationKind::AddProposal, add_proposal())
+        .await;
+    let claim = world.claim(&process, id).await;
+    let Ok(StageResult::Done(completion)) = claim.stage(&process).await else {
+        panic!("the eleventh action is refused");
+    };
+    let OperationOutcome::Failed { failure_code, .. } = &completion.outcome else {
+        panic!("refused, not {:?}", completion.outcome);
+    };
+    assert_eq!(*failure_code, FailureCode::SponsorDailyLimit);
+    assert_eq!(
+        failure_code.api_error(None).code,
+        crate::utils::api_error::ApiErrorCode::SponsorDailyLimit
+    );
+    assert_eq!(
+        FailureCode::parse(&failure_code.as_text()),
+        Some(FailureCode::SponsorDailyLimit),
+        "stored and read back"
+    );
+    assert_eq!(world.credits().await, 5, "a refusal takes no credit");
+    assert!(
+        world.transactions(id).await.is_empty(),
+        "nothing was signed"
+    );
+}

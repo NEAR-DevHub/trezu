@@ -2989,6 +2989,10 @@
                 "title": "Trezu no puede cubrir la comisión de esta acción",
                 "body": "Esta tesorería ha agotado las transacciones patrocinadas de su plan, por lo que no se envió nada. Mejora el plan para continuar."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Se alcanzó el límite diario de acciones patrocinadas",
+                "body": "Las tesorerías con un saldo bajo tienen un número limitado de acciones patrocinadas al día, y esta ya usó las de hoy, así que no se envió nada. Agrega fondos a la tesorería para continuar ahora o vuelve a intentarlo más tarde."
+            },
             "NOT_AUTHORIZED": {
                 "title": "No puedes realizar esta acción",
                 "body": "Tu rol en esta tesorería no lo permite. No se envió nada."

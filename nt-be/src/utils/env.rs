@@ -1,4 +1,4 @@
-use near_api::{AccountId, SecretKey};
+use near_api::{AccountId, NearToken, SecretKey};
 use std::collections::HashSet;
 
 /// Backing source for treasury balance reads (`/api/user/assets`).
@@ -35,6 +35,21 @@ pub struct EnvVars {
     /// recipient hashes (`retry_failed`) before giving up on them.
     pub confidential_bulk_max_sign_retries: i32,
     pub disable_treasury_creation: bool,
+    /// `SPONSOR_TREASURY_HOURLY_LIMIT_MILLINEAR` / `..._DAILY_...`: the most
+    /// NEAR the sponsor fronts one treasury (storage top-ups, token
+    /// registrations, attached deposits) in the last hour / 24 hours. Going
+    /// over blocks the treasury (see `relay::sponsor::guard`).
+    pub sponsor_treasury_hourly_limit: NearToken,
+    pub sponsor_treasury_daily_limit: NearToken,
+    /// `SPONSOR_ABUSE_BLOCK_HOURS`: how long the accounts and addresses of a
+    /// blocked treasury stay blocked. The treasury itself stays blocked until
+    /// an operator lifts it.
+    pub sponsor_abuse_block_hours: i64,
+    /// `SPONSOR_LOW_BALANCE_DAILY_ACTIONS` / `SPONSOR_LOW_BALANCE_USD`: a
+    /// treasury holding less than this many US dollars gets at most this many
+    /// sponsored actions in 24 hours (see `relay::sponsor::guard`).
+    pub sponsor_low_balance_daily_actions: i64,
+    pub sponsor_low_balance_usd: u64,
     pub disable_stats_generation: bool,
     pub disable_ft_lockup_scheduler: bool,
     pub disable_gold_ledger_usd_backfill: bool,
@@ -115,6 +130,14 @@ pub struct EnvVars {
     pub nearcom_catalog_github_token: Option<String>,
 }
 
+/// `key` parsed as `T`, or `default` when it is unset or invalid.
+fn parse_env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(default)
+}
+
 fn parse_csv_set(key: &str) -> HashSet<String> {
     std::env::var(key)
         .unwrap_or_default()
@@ -180,6 +203,20 @@ impl Default for EnvVars {
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()
                 .unwrap_or(false),
+            sponsor_treasury_hourly_limit: NearToken::from_millinear(parse_env_or(
+                "SPONSOR_TREASURY_HOURLY_LIMIT_MILLINEAR",
+                500,
+            )),
+            sponsor_treasury_daily_limit: NearToken::from_millinear(parse_env_or(
+                "SPONSOR_TREASURY_DAILY_LIMIT_MILLINEAR",
+                1500,
+            )),
+            sponsor_abuse_block_hours: parse_env_or("SPONSOR_ABUSE_BLOCK_HOURS", 48),
+            sponsor_low_balance_daily_actions: parse_env_or(
+                "SPONSOR_LOW_BALANCE_DAILY_ACTIONS",
+                10,
+            ),
+            sponsor_low_balance_usd: parse_env_or("SPONSOR_LOW_BALANCE_USD", 100),
             disable_stats_generation: std::env::var("DISABLE_STATS_GENERATION")
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()

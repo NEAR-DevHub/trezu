@@ -2989,6 +2989,10 @@
                 "title": "Trezu ne peut pas prendre en charge les frais de cette action",
                 "body": "Cette trésorerie a utilisé toutes les transactions sponsorisées de son forfait, rien n'a donc été envoyé. Passez à un forfait supérieur pour continuer."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Limite quotidienne d'actions sponsorisées atteinte",
+                "body": "Les trésoreries dont le solde est faible disposent d'un nombre limité d'actions sponsorisées par jour, et celle-ci a utilisé celles d'aujourd'hui : rien n'a été envoyé. Ajoutez des fonds à la trésorerie pour continuer dès maintenant, ou réessayez plus tard."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Vous ne pouvez pas effectuer cette action",
                 "body": "Votre rôle dans cette trésorerie ne le permet pas. Rien n'a été envoyé."

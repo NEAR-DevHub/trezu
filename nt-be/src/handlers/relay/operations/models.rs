@@ -175,6 +175,8 @@ pub enum FailureCode {
     /// Refused at authorization (not allowed, no credits, deposit over the
     /// limit) with the HTTP status to answer.
     Rejected(StatusCode),
+    /// A low-balance treasury used its sponsored actions for the day.
+    SponsorDailyLimit,
     /// The user's delegate action expired before the relay could land.
     DelegateExpired,
     /// Every RPC provider refused the signed bytes before broadcast.
@@ -192,6 +194,7 @@ impl FailureCode {
     pub fn as_text(&self) -> String {
         match self {
             Self::Rejected(status) => format!("{}{}", Self::REJECTED_PREFIX, status.as_u16()),
+            Self::SponsorDailyLimit => "SPONSOR_DAILY_LIMIT".to_owned(),
             Self::DelegateExpired => "DELEGATE_EXPIRED".to_owned(),
             Self::NotSent => "NOT_SENT".to_owned(),
             Self::SponsorStepFailed => "SPONSOR_STEP_FAILED".to_owned(),
@@ -201,6 +204,7 @@ impl FailureCode {
 
     pub fn parse(text: &str) -> Option<Self> {
         match text {
+            "SPONSOR_DAILY_LIMIT" => Some(Self::SponsorDailyLimit),
             "DELEGATE_EXPIRED" => Some(Self::DelegateExpired),
             "NOT_SENT" => Some(Self::NotSent),
             "SPONSOR_STEP_FAILED" => Some(Self::SponsorStepFailed),
@@ -222,6 +226,7 @@ impl FailureCode {
     pub fn api_error(&self, tx_hash: Option<String>) -> ApiError {
         match self {
             Self::Rejected(status) => ApiError::rejected_before_send(*status),
+            Self::SponsorDailyLimit => ApiError::sponsor_daily_limit(),
             Self::DelegateExpired => {
                 let mut error = ApiError::rejected_before_send(StatusCode::BAD_REQUEST);
                 error.retryable = true;

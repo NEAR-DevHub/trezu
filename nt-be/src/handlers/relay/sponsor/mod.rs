@@ -2,6 +2,8 @@
 //! ([`policy`]), the RPC retry helper ([`retry`]) and how a landed outcome's
 //! receipt failures are worded.
 
+pub mod admin;
+pub mod guard;
 pub mod policy;
 pub mod retry;
 

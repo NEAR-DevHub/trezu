@@ -2989,6 +2989,10 @@
                 "title": "Trezu bu işlemin ücretini karşılayamıyor",
                 "body": "Bu hazine, planındaki tüm sponsorlu işlemleri kullandı, bu yüzden hiçbir şey gönderilmedi. Devam etmek için planı yükseltin."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Sponsorlu işlemler için günlük sınıra ulaşıldı",
+                "body": "Bakiyesi düşük hazineler her gün sınırlı sayıda sponsorlu işlem alır ve bu hazine bugünkü hakkını kullandı, bu yüzden hiçbir şey gönderilmedi. Hemen devam etmek için hazineye fon ekleyin veya daha sonra tekrar deneyin."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Bu işlemi gerçekleştiremezsiniz",
                 "body": "Bu hazinedeki rolünüz buna izin vermiyor. Hiçbir şey gönderilmedi."

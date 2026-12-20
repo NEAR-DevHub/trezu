@@ -7,6 +7,7 @@ import { isUserRejection } from "@/lib/wallet-errors";
 export const APP_ERROR_CODES = [
     "SERVICE_UNAVAILABLE",
     "SPONSORSHIP_NOT_AVAILABLE",
+    "SPONSOR_DAILY_LIMIT",
     "NOT_AUTHORIZED",
     "REQUEST_REJECTED",
     "RPC_UNAVAILABLE",

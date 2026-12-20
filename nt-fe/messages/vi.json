@@ -2989,6 +2989,10 @@
                 "title": "Trezu không thể chi trả phí cho thao tác này",
                 "body": "Kho quỹ này đã dùng hết số giao dịch được tài trợ trong gói, nên chưa có gì được gửi đi. Hãy nâng cấp gói để tiếp tục."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Đã đạt giới hạn hằng ngày cho các thao tác được tài trợ",
+                "body": "Kho bạc có số dư thấp chỉ được một số thao tác được tài trợ giới hạn mỗi ngày, và kho bạc này đã dùng hết lượt hôm nay nên không có gì được gửi. Hãy nạp thêm tiền vào kho bạc để tiếp tục ngay, hoặc thử lại sau."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Bạn không thể thực hiện thao tác này",
                 "body": "Vai trò của bạn trong kho quỹ này không cho phép. Chưa có gì được gửi đi."

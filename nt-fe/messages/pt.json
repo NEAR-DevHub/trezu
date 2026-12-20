@@ -2989,6 +2989,10 @@
                 "title": "A Trezu não pode cobrir a taxa desta ação",
                 "body": "Esta tesouraria usou todas as transações patrocinadas do plano, então nada foi enviado. Faça upgrade do plano para continuar."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Limite diário de ações patrocinadas atingido",
+                "body": "Tesourarias com saldo baixo recebem um número limitado de ações patrocinadas por dia, e esta já usou as de hoje, então nada foi enviado. Adicione fundos à tesouraria para continuar agora ou tente novamente mais tarde."
+            },
             "NOT_AUTHORIZED": {
                 "title": "Você não pode realizar esta ação",
                 "body": "Sua função nesta tesouraria não permite isso. Nada foi enviado."

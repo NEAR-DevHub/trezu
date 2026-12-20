@@ -2,7 +2,7 @@
 //! watch the row. The request makes no chain or provider call; it answers
 //! `200`, the confirmed error, or `202` with the submission id.
 
-use std::{sync::Arc, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -51,6 +51,7 @@ pub async fn submit(
     raw_payload: Vec<u8>,
     parsed: ParsedRelay,
     proposal_type: Option<RelayProposalType>,
+    client_ip: Option<IpAddr>,
 ) -> Result<Response, RelayError> {
     access::bind_signer(auth_user, &parsed.submission)?;
 
@@ -92,6 +93,18 @@ pub async fn submit(
             let operation = RelayStore::insert_or_load_operation(&mut tx, new)
                 .await
                 .map_err(db_error)?;
+            // Kept so a treasury blocked for abuse can have every address
+            // it relayed from blocked too (`sponsor::guard`).
+            if let Some(ip) = client_ip {
+                sqlx::query(
+                    "UPDATE relay_operations SET client_ip = $2::inet WHERE id = $1 AND client_ip IS NULL",
+                )
+                .bind(operation.id)
+                .bind(ip.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            }
             tx.commit().await.map_err(db_error)?;
             state.relay_wake.notify_one();
             operation

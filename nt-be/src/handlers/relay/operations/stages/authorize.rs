@@ -8,8 +8,9 @@ use crate::{
         access::{self, AuthorizedRelay},
         effects::accounting,
         parse::{RelayError, parse_relay},
-        sponsor::policy,
+        sponsor::{guard, policy},
     },
+    utils::api_error::ApiErrorCode,
 };
 
 use super::{
@@ -51,7 +52,12 @@ impl Authorize {
     /// A `4xx` is the answer to the user and ends the operation; anything
     /// else is a read that failed and is tried again.
     fn refusal(error: RelayError) -> Result<StageResult, StageError> {
-        if error.status.is_client_error() {
+        if error.code == ApiErrorCode::SponsorDailyLimit {
+            Ok(StageResult::failed(
+                FailureCode::SponsorDailyLimit,
+                "refused at authorization: low-balance daily sponsored actions used".to_owned(),
+            ))
+        } else if error.status.is_client_error() {
             Ok(StageResult::failed(
                 FailureCode::Rejected(error.status),
                 format!("refused at authorization with {}", error.status),
@@ -90,6 +96,25 @@ impl Stage for Authorize {
             Ok(authorized) => authorized,
             Err(error) => return Self::refusal(error),
         };
+        // Abuse guard: refuse blocked treasuries and accounts, and block a
+        // treasury whose sponsored storage would go over its spend limit.
+        match guard::screen(
+            ctx.state,
+            ctx.operation.id,
+            &authorized.treasury_id,
+            &ctx.operation.actor_account_id,
+            ctx.plan.storage_cost,
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Self::refusal(error),
+            Err(error) => {
+                return Err(StageError::Transient(format!(
+                    "sponsor guard read failed: {error}"
+                )));
+            }
+        }
         let mut tx = ctx
             .state
             .db_pool

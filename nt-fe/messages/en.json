@@ -2989,6 +2989,10 @@
                 "title": "Trezu can't cover the fee for this action",
                 "body": "This treasury has used all the sponsored transactions on its plan, so nothing was sent. Upgrade the plan to continue."
             },
+            "SPONSOR_DAILY_LIMIT": {
+                "title": "Daily limit for sponsored actions reached",
+                "body": "Treasuries with a small balance get a limited number of sponsored actions each day, and this one has used today's, so nothing was sent. Add funds to the treasury to continue now, or try again later."
+            },
             "NOT_AUTHORIZED": {
                 "title": "You can't perform this action",
                 "body": "Your role in this treasury doesn't allow it. Nothing was sent."

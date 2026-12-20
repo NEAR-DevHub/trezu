@@ -13,6 +13,16 @@
 //! tighter per-IP limits. Limits only reject requests when
 //! `API_THROTTLE_ENFORCE=true`; otherwise they log and allow the request.
 //!
+//! # Blocked networks
+//! An active IP address or network block in `sponsor_blocks` (added on the
+//! status manager's Sponsor Blocks tab, or by the relay guard for the
+//! addresses a draining treasury used) refuses every request from that
+//! network with 403 `ACCESS_BLOCKED`, before the pause and rate-limit checks
+//! and whatever internal key it carries. Only the health checks and
+//! `/internal/*` (behind the admin login) stay open, so an admin who blocks
+//! their own network can still lift it. The blocks are part of the snapshot
+//! below.
+//!
 //! # Never-pausable routes
 //! The following patterns can never be paused, so an admin can't lock themselves
 //! or users out of critical functions:
@@ -42,7 +52,7 @@ use tokio::sync::RwLock;
 use crate::{
     AppState,
     utils::{
-        client_ip::client_key,
+        client_ip::{client_ip, client_key},
         request_throttle::{PRUNE_INTERVAL_MS, PruneSchedule},
     },
 };
@@ -60,7 +70,22 @@ pub fn is_never_pausable(path: &str) -> bool {
         || path.starts_with("/internal/")
 }
 
+/// Routes a blocked network can still reach: health checks for the load
+/// balancer and monitoring, and the admin pages (which have their own login)
+/// so a block can always be lifted.
+pub fn is_never_blocked(path: &str) -> bool {
+    matches!(path, "/api/health" | "/api/jobs/health") || path.starts_with("/internal/")
+}
+
 // ─── Pause snapshot ───────────────────────────────────────────────────────────
+
+/// An active IP address or network block from `sponsor_blocks`.
+#[derive(Debug, Clone)]
+pub struct BlockedNetwork {
+    pub network: ipnet::IpNet,
+    /// None = until lifted.
+    pub expires_at: Option<chrono::DateTime<Utc>>,
+}
 
 /// A single paused-route entry loaded from `api_route_controls`.
 #[derive(Debug, Clone)]
@@ -77,9 +102,18 @@ pub struct PausedRoute {
 #[derive(Debug, Default, Clone)]
 pub struct RouteControlsSnapshot {
     pub paused: Vec<PausedRoute>,
+    pub blocked_networks: Vec<BlockedNetwork>,
 }
 
 impl RouteControlsSnapshot {
+    /// Whether `ip` is in a network with an unexpired block.
+    pub fn is_blocked(&self, ip: std::net::IpAddr) -> bool {
+        let now = Utc::now();
+        self.blocked_networks.iter().any(|block| {
+            block.network.contains(&ip) && block.expires_at.is_none_or(|until| now < until)
+        })
+    }
+
     /// Returns a matching entry if the route+method is currently paused and the
     /// pause hasn't expired.
     pub fn find_pause(&self, path: &str, method: &str) -> Option<&PausedRoute> {
@@ -125,7 +159,32 @@ pub async fn load_snapshot(pool: &PgPool) -> Result<RouteControlsSnapshot, sqlx:
     .fetch_all(pool)
     .await?;
 
+    let blocked_networks = sqlx::query_as::<_, (String, Option<chrono::DateTime<Utc>>)>(
+        r#"
+        SELECT network::text, expires_at
+        FROM sponsor_blocks
+        WHERE network IS NOT NULL
+          AND lifted_at IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())
+        "#,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .filter_map(|(network, expires_at)| match network.parse() {
+        Ok(network) => Some(BlockedNetwork {
+            network,
+            expires_at,
+        }),
+        Err(error) => {
+            tracing::warn!(%network, %error, "unparseable blocked network skipped");
+            None
+        }
+    })
+    .collect();
+
     Ok(RouteControlsSnapshot {
+        blocked_networks,
         paused: rows
             .into_iter()
             .map(|r| PausedRoute {
@@ -271,6 +330,15 @@ pub async fn api_guard_middleware(
     let headers = req.headers().clone();
     let ip = client_key(&headers);
 
+    // ── 0. Blocked network ────────────────────────────────────────────────────
+    if !is_never_blocked(path)
+        && let Some(addr) = client_ip(&headers)
+        && state.route_controls.read().await.is_blocked(addr)
+    {
+        tracing::warn!(route = path, method, ip, "request blocked: network blocked");
+        return (StatusCode::FORBIDDEN, Json(blocked_error_body())).into_response();
+    }
+
     // ── 1. Pause check ────────────────────────────────────────────────────────
     if !is_never_pausable(path) {
         let snap = state.route_controls.read().await;
@@ -346,6 +414,15 @@ fn paused_error_body() -> serde_json::Value {
     })
 }
 
+/// Public 403 body for a request from a blocked network. The block's reason
+/// is never included.
+fn blocked_error_body() -> serde_json::Value {
+    json!({
+        "error": "Access from your network has been blocked. Contact support if you think this is a mistake.",
+        "code": "ACCESS_BLOCKED"
+    })
+}
+
 /// Refresh the snapshot immediately (called after an admin write).
 pub async fn refresh_now(pool: &PgPool, controls: &SharedRouteControls) {
     match load_snapshot(pool).await {
@@ -366,6 +443,7 @@ mod tests {
                 reason: "test pause".to_string(),
                 paused_until: None,
             }],
+            ..Default::default()
         }
     }
 
@@ -422,6 +500,44 @@ mod tests {
     }
 
     #[test]
+    fn blocked_networks_match_their_addresses_until_they_expire() {
+        let block = |network: &str, expires_at| BlockedNetwork {
+            network: network.parse().unwrap(),
+            expires_at,
+        };
+        let snap = RouteControlsSnapshot {
+            blocked_networks: vec![
+                block("203.0.113.7/32", None),
+                block(
+                    "2001:db8:1:2::/64",
+                    Some(Utc::now() + chrono::Duration::hours(1)),
+                ),
+                block(
+                    "198.51.100.0/24",
+                    Some(Utc::now() - chrono::Duration::seconds(1)),
+                ),
+            ],
+            ..Default::default()
+        };
+        let blocked = |ip: &str| snap.is_blocked(ip.parse().unwrap());
+        assert!(blocked("203.0.113.7"));
+        assert!(!blocked("203.0.113.8"));
+        assert!(blocked("2001:db8:1:2:ffff::1"), "anywhere in the /64");
+        assert!(!blocked("2001:db8:1:3::1"));
+        assert!(!blocked("198.51.100.5"), "expired");
+    }
+
+    #[test]
+    fn only_health_checks_and_admin_pages_ignore_blocks() {
+        assert!(is_never_blocked("/api/health"));
+        assert!(is_never_blocked("/api/jobs/health"));
+        assert!(is_never_blocked("/internal/api/sponsor-blocks"));
+        assert!(!is_never_blocked("/api/warnings"));
+        assert!(!is_never_blocked("/api/relay/delegate-action"));
+        assert!(!is_never_blocked("/api/user/create"));
+    }
+
+    #[test]
     fn expired_pause_does_not_match() {
         let past = Utc::now() - chrono::Duration::seconds(10);
         let snap = RouteControlsSnapshot {
@@ -431,6 +547,7 @@ mod tests {
                 reason: "old".to_string(),
                 paused_until: Some(past),
             }],
+            ..Default::default()
         };
         assert!(
             snap.find_pause("/api/foo", "GET").is_none(),

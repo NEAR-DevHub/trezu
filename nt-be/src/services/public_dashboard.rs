@@ -153,7 +153,8 @@ fn asset_price_usd(asset: &SimplifiedToken) -> BigDecimal {
     BigDecimal::from_str(&asset.price).unwrap_or_else(|_| BigDecimal::from(0))
 }
 
-fn asset_usd_value(asset: &SimplifiedToken) -> BigDecimal {
+/// `asset`'s balance in US dollars at its listed price (0 without one).
+pub(crate) fn asset_usd_value(asset: &SimplifiedToken) -> BigDecimal {
     let raw_amount = asset_raw_amount(asset);
     if raw_amount == 0 {
         return BigDecimal::from(0);

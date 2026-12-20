@@ -524,6 +524,16 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
             "/internal/api/route-controls/audit",
             get(handlers::route_controls::admin::get_route_controls_audit),
         )
+        // Sponsor-block admin endpoints
+        .route(
+            "/internal/api/sponsor-blocks",
+            get(handlers::relay::sponsor::admin::list_sponsor_blocks)
+                .post(handlers::relay::sponsor::admin::create_sponsor_block),
+        )
+        .route(
+            "/internal/api/sponsor-blocks/{id}/lift",
+            post(handlers::relay::sponsor::admin::lift_sponsor_block),
+        )
         // Apply the api_guard middleware to every route in this router.
         // It enforces pause switches and per-IP rate limits.
         .route_layer(middleware::from_fn_with_state(
