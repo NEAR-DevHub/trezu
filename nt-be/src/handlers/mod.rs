@@ -15,6 +15,7 @@ pub mod proxy;
 pub mod public_dashboard;
 pub mod public_history;
 pub mod relay;
+pub mod route_controls;
 pub mod status;
 pub mod subscription;
 pub mod telegram;

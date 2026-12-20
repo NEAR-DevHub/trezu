@@ -1,6 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
 use near_account_id::AccountType;
 use near_api::{
     Account, AccountId, NearToken, PublicKey, Tokens, Transaction,
@@ -10,7 +14,13 @@ use near_api::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::AppState;
+use crate::{
+    AppState,
+    utils::{client_ip::client_key, request_throttle::KeyedThrottle},
+};
+
+static THROTTLE: LazyLock<KeyedThrottle> =
+    LazyLock::new(|| KeyedThrottle::new("user_create", 3, 3, 30, 30));
 
 /// Most state-init bytes (keys plus values) a new deterministic account may
 /// start with. A fresh passkey wallet holds well under 100 bytes. Anything past
@@ -45,8 +55,17 @@ pub struct CreateUserResponse {
 #[tracing::instrument(level = "info", skip_all, fields(account_id = %payload.account_id))]
 pub async fn create_user_account(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<CreateUserRequest>,
 ) -> Result<Json<CreateUserResponse>, (StatusCode, String)> {
+    // Throttle before any on-chain work: each call spends our signer's gas.
+    if !THROTTLE.check(&client_key(&headers)) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many requests. Please try again in a minute.".to_string(),
+        ));
+    }
+
     if payload
         .state_init
         .as_ref()

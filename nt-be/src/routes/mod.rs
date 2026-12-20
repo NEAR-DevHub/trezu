@@ -2,12 +2,13 @@ use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
+    middleware,
     routing::{delete, get, post, put},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::{AppState, auth, handlers};
+use crate::{AppState, auth, handlers, utils::api_guard::api_guard_middleware};
 
 mod balance_changes;
 pub use balance_changes::{
@@ -513,6 +514,22 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
             "/api/telegram/status",
             get(handlers::telegram::connect::get_status),
         )
+        // Route-controls admin endpoints
+        .route(
+            "/internal/api/route-controls",
+            get(handlers::route_controls::admin::list_route_controls)
+                .put(handlers::route_controls::admin::upsert_route_control),
+        )
+        .route(
+            "/internal/api/route-controls/audit",
+            get(handlers::route_controls::admin::get_route_controls_audit),
+        )
+        // Apply the api_guard middleware to every route in this router.
+        // It enforces pause switches and per-IP rate limits.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            api_guard_middleware,
+        ))
         .with_state(state)
 }
 
@@ -534,6 +551,10 @@ pub fn create_wallet_adapter_routes(state: Arc<AppState>) -> Router {
             "/api/wallet-adapter/tx-status/{tx_hash}/{sender_id}",
             get(handlers::wallet_adapter::get_tx_status),
         )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            api_guard_middleware,
+        ))
         .with_state(state)
 }
 
