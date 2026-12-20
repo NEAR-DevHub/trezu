@@ -10,8 +10,8 @@
 //! 2. **`w_execute_signed` on a WalletContract** — the same calls live inside the
 //!    wallet request; see [`wallet_contract`].
 //!
-//! A single relay is homogeneous: all `add_proposal` or all `act_proposal`. Mixing
-//! the two is rejected, and anything that is not an `add_proposal`/`act_proposal`
+//! A single relay is homogeneous: one `add_proposal`, or any number of
+//! `act_proposal`. Mixing the two is rejected, and anything that is not an `add_proposal`/`act_proposal`
 //! targeting the treasury is rejected too. (NEP-141 storage registrations are
 //! derived and paid by the backend separately; they are never relayed as actions.)
 
@@ -181,7 +181,7 @@ impl ProposalKind {
 /// The sponsored operation of a single relay. Homogeneous by construction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RelayOperation {
-    /// One or more `add_proposal` calls.
+    /// One `add_proposal` call (see [`validate_calls`]).
     AddProposals(Vec<ProposalInput>),
     /// One or more `act_proposal` (vote) calls.
     Votes(Vec<ActProposal>),
@@ -557,6 +557,11 @@ fn validate_calls(
     }
 
     let operation = match (add_proposals.is_empty(), votes.is_empty()) {
+        // Our apps add one proposal per transaction. Batches are only seen from
+        // abusers packing many proposals into one sponsored relay.
+        (false, true) if add_proposals.len() > 1 => {
+            return Err("A relay may add only one proposal".to_owned());
+        }
         (false, true) => RelayOperation::AddProposals(add_proposals),
         (true, false) => RelayOperation::Votes(votes),
         // Both non-empty: a mix. (Both empty is impossible — calls is non-empty and
@@ -575,6 +580,13 @@ fn validate_calls(
 fn parse_add_proposal(call: &DaoCall) -> Result<ProposalInput, String> {
     let args: AddProposalArgs = serde_json::from_slice(&call.args)
         .map_err(|e| format!("Invalid add_proposal args: {}", e))?;
+    // A function-call proposal without actions does nothing when approved.
+    if ProposalKind::from_value(&args.proposal.kind)
+        .function_call
+        .is_some_and(|call| call.actions.is_empty())
+    {
+        return Err("A function-call proposal must have at least one action".to_owned());
+    }
     Ok(args.proposal)
 }
 
@@ -782,6 +794,23 @@ mod tests {
             err.contains("only add_proposal or only act_proposal"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rejects_more_than_one_proposal() {
+        let calls = vec![
+            add_call(TREASURY, transfer_kind(), 0),
+            add_call(TREASURY, transfer_kind(), 0),
+        ];
+        let err = validate_calls(&acc(TREASURY), calls).unwrap_err();
+        assert!(err.contains("only one proposal"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_function_call_proposal_without_actions() {
+        let empty = json!({ "FunctionCall": { "receiver_id": TREASURY, "actions": [] } });
+        let err = validate_calls(&acc(TREASURY), vec![add_call(TREASURY, empty, 0)]).unwrap_err();
+        assert!(err.contains("at least one action"), "{err}");
     }
 
     #[test]
