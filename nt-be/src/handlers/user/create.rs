@@ -12,6 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 
+/// Most state-init bytes (keys plus values) a new deterministic account may
+/// start with. A fresh passkey wallet holds well under 100 bytes. Anything past
+/// the zero-balance allowance fails on chain for lack of balance, after the
+/// signer has paid the gas.
+const MAX_STATE_INIT_BYTES: usize = 256;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateUserRequest {
@@ -41,6 +47,17 @@ pub async fn create_user_account(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateUserRequest>,
 ) -> Result<Json<CreateUserResponse>, (StatusCode, String)> {
+    if payload
+        .state_init
+        .as_ref()
+        .is_some_and(|init| state_init_bytes(init) > MAX_STATE_INIT_BYTES)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("State init may hold at most {MAX_STATE_INIT_BYTES} bytes"),
+        ));
+    }
+
     let account_id = payload.account_id.clone();
 
     // Only allow creation for accounts that do not exist yet.
@@ -162,4 +179,38 @@ pub async fn create_user_account(
         account_id,
         created: true,
     }))
+}
+
+fn state_init_bytes(init: &DeterministicAccountStateInit) -> usize {
+    let DeterministicAccountStateInit::V1(init) = init;
+    init.data
+        .iter()
+        .map(|(key, value)| key.len() + value.len())
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use near_api::types::transaction::actions::{
+        DeterministicAccountStateInitV1, GlobalContractIdentifier,
+    };
+
+    fn state_init(value_len: usize) -> DeterministicAccountStateInit {
+        DeterministicAccountStateInit::V1(DeterministicAccountStateInitV1 {
+            code: GlobalContractIdentifier::AccountId(
+                "ed25519-passkey-wallet-contract.trezu.near"
+                    .parse()
+                    .unwrap(),
+            ),
+            data: [(Vec::new(), vec![0; value_len])].into(),
+        })
+    }
+
+    #[test]
+    fn state_init_size_counts_keys_and_values() {
+        assert_eq!(state_init_bytes(&state_init(85)), 85);
+        // The abusive requests carried 1 KB to 1.5 MB of zero padding.
+        assert!(state_init_bytes(&state_init(1_029)) > MAX_STATE_INIT_BYTES);
+    }
 }
