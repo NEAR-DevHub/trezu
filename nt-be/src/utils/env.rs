@@ -99,6 +99,13 @@ pub struct EnvVars {
     pub analytics_super_users: Vec<crate::utils::admin_auth::AdminCredential>,
     pub frontend_base_url: String,
     pub admin_users: Vec<crate::utils::admin_auth::AdminCredential>,
+    /// When `true`, per-route rate limits reject requests. Any other value,
+    /// including unset, only logs what would have been blocked. The user-create
+    /// throttle always rejects.
+    pub api_throttle_enforce: bool,
+    /// Internal API key (header `X-Internal-Api-Key`) that bypasses per-IP
+    /// rate limits.
+    pub internal_api_key: Option<String>,
     // Confidential auth token lifetime in days (default: 36500 ≈ 100 years)
     pub confidential_auth_expires_days: i64,
     pub testing_sputnik_dao_ids: HashSet<String>,
@@ -294,6 +301,12 @@ impl Default for EnvVars {
             admin_users: crate::utils::admin_auth::parse_admin_users(
                 std::env::var("ADMIN_USERS").ok().as_deref(),
             ),
+            api_throttle_enforce: std::env::var("API_THROTTLE_ENFORCE")
+                .ok()
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            internal_api_key: std::env::var("INTERNAL_API_KEY")
+                .ok()
+                .filter(|s| !s.is_empty()),
             confidential_auth_expires_days: std::env::var("CONFIDENTIAL_AUTH_EXPIRES_DAYS")
                 .ok()
                 .and_then(|s| s.parse().ok())

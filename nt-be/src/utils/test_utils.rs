@@ -146,6 +146,9 @@ pub fn build_test_state(db_pool: sqlx::PgPool) -> AppState {
         event_tx,
         background_jobs_status: Arc::new(crate::jobs::leadership::BackgroundJobsStatus::new()),
         creation_sweep_notify: Arc::new(tokio::sync::Notify::new()),
+        route_controls: std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::utils::api_guard::RouteControlsSnapshot::default(),
+        )),
         relay_lanes,
         relay_wake: Arc::new(tokio::sync::Notify::new()),
         intent_submit_wake: Arc::new(tokio::sync::Notify::new()),

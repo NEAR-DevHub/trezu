@@ -15,6 +15,7 @@ use crate::{
     jobs::leadership::BackgroundJobsStatus,
     services::{ConfidentialCredentialStore, TokenKeyring, TokenPriceService},
     utils::{
+        api_guard::SharedRouteControls,
         cache::{Cache, CacheKey, CacheTier},
         env::EnvVars,
         priority_rate_gate::PriorityRateGate,
@@ -123,6 +124,10 @@ pub struct AppState {
     /// its next poll tick) when an attempt fails, so a half-created treasury is
     /// retried within moments rather than seconds.
     pub creation_sweep_notify: Arc<tokio::sync::Notify>,
+    /// In-memory snapshot of which API routes are currently paused.
+    /// Refreshed from `api_route_controls` every 5 seconds and after each
+    /// admin write.
+    pub route_controls: SharedRouteControls,
     /// Sponsor access keys the relay engine signs with, one in-flight
     /// transaction per key.
     pub relay_lanes: Arc<SponsorLanes>,
@@ -443,6 +448,9 @@ impl AppStateBuilder {
             event_tx,
             background_jobs_status: Arc::new(BackgroundJobsStatus::new()),
             creation_sweep_notify: Arc::new(tokio::sync::Notify::new()),
+            route_controls: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::utils::api_guard::RouteControlsSnapshot::default(),
+            )),
             relay_lanes,
             relay_wake: Arc::new(tokio::sync::Notify::new()),
             intent_submit_wake: Arc::new(tokio::sync::Notify::new()),

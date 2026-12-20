@@ -23,6 +23,8 @@ services:
         value: info
       - key: LOG_FORMAT
         value: json
+      - key: API_THROTTLE_ENFORCE
+        value: "true"
       - key: PORT
         value: 10000
       - key: GOLD_USD_ENRICHMENT_INTERVAL_SECONDS
@@ -99,6 +101,8 @@ services:
         value: info
       - key: LOG_FORMAT
         value: json
+      - key: API_THROTTLE_ENFORCE
+        value: "true"
       - key: PORT
         value: 10000
       - key: GOLD_USD_ENRICHMENT_INTERVAL_SECONDS

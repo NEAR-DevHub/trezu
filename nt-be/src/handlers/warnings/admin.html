@@ -381,6 +381,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="warnings">Warnings</button>
     <button class="tab" data-tab="audit">Audit Log</button>
+    <button class="tab" data-tab="apicontrols">API Controls</button>
   </nav>
   <main>
     <div id="error" class="error hidden"></div>
@@ -415,6 +416,70 @@
         <span id="audit-page-info" class="meta"></span>
       </div>
       <div id="audit-list" class="audit-list"></div>
+    </section>
+
+    <!-- ── API Controls ─────────────────────────────────────────────── -->
+    <section id="panel-apicontrols" class="panel">
+      <div class="toolbar" style="margin-bottom:1rem;gap:0.5rem;flex-wrap:wrap;align-items:center">
+        <button class="secondary" id="btn-add-pause">+ Pause a route</button>
+        <button class="secondary" id="btn-refresh-controls">Refresh</button>
+      </div>
+
+      <!-- Pause form -->
+      <div id="control-form-shell" class="hidden" style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1.25rem;margin-bottom:1.5rem">
+        <h3 style="margin:0 0 1rem">Pause a route</h3>
+        <div style="display:grid;gap:0.75rem;max-width:600px">
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Endpoint
+            <select id="ctrl-route" style="font-family:monospace;font-size:0.85rem"></select>
+          </label>
+          <label id="ctrl-method-field" style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Method
+            <select id="ctrl-method"></select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Reason (required)
+            <input id="ctrl-reason" type="text" placeholder="e.g. Under active attack, disabling temporarily" style="font-size:0.9rem">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.3rem;font-size:0.9rem">
+            Auto-resume at (UTC, optional)
+            <input id="ctrl-paused-until" type="datetime-local" style="font-size:0.9rem">
+          </label>
+          <div style="display:flex;gap:0.75rem;margin-top:0.25rem">
+            <button id="btn-ctrl-save">Save</button>
+            <button class="secondary" id="btn-ctrl-cancel">Cancel</button>
+          </div>
+          <div id="ctrl-error" class="error hidden"></div>
+        </div>
+      </div>
+
+      <!-- Currently paused routes table -->
+      <div id="controls-loading" class="loading-state">Loading…</div>
+      <div id="controls-content" class="hidden">
+        <h3 style="margin:0 0 0.75rem;font-size:1rem">Currently paused routes</h3>
+        <p id="controls-empty" class="meta hidden" style="text-align:center;padding:1.5rem 0">No routes are currently paused.</p>
+        <table id="controls-table" class="hidden" style="width:100%;border-collapse:collapse;font-size:0.9rem;margin-bottom:2rem">
+          <thead>
+            <tr style="text-align:left;border-bottom:1px solid var(--border)">
+              <th style="padding:0.4rem 0.75rem">Route</th>
+              <th style="padding:0.4rem 0.75rem">Method</th>
+              <th style="padding:0.4rem 0.75rem">Reason</th>
+              <th style="padding:0.4rem 0.75rem">Auto-resume</th>
+              <th style="padding:0.4rem 0.75rem">By</th>
+              <th style="padding:0.4rem 0.75rem"></th>
+            </tr>
+          </thead>
+          <tbody id="controls-body"></tbody>
+        </table>
+
+        <h3 style="margin:1.25rem 0 0.75rem;font-size:1rem">History</h3>
+        <div class="toolbar">
+          <button class="secondary" id="btn-route-audit-prev">Previous</button>
+          <button class="secondary" id="btn-route-audit-next">Next</button>
+          <span id="route-audit-page-info" class="meta"></span>
+        </div>
+        <div id="route-audit-list" class="audit-list"></div>
+      </div>
     </section>
   </main>
 
@@ -2947,6 +3012,7 @@
           loadWarnings();
         }
         if (btn.dataset.tab === 'audit') loadAudit();
+        if (btn.dataset.tab === 'apicontrols') loadControls();
       });
     });
 
@@ -2974,6 +3040,245 @@
 
     loadWarnings();
     // Bridge tokens load on demand when opening Add/Edit (token/network pickers).
+
+    // ─── API Controls ──────────────────────────────────────────────────────────
+    let controlsCache = [];
+    let knownRoutes = [];
+    let routeAuditPage = 1;
+    const routeAuditLimit = 25;
+
+    async function loadControls() {
+      document.getElementById('controls-loading').classList.remove('hidden');
+      document.getElementById('controls-content').classList.add('hidden');
+      const historyPromise = loadRouteHistory();
+      try {
+        const data = await api('/internal/api/route-controls');
+        controlsCache = data.controls || [];
+        knownRoutes = data.knownRoutes || [];
+        populateRouteDropdown(knownRoutes);
+        renderControls(controlsCache);
+      } catch(e) {
+        showPageError('Failed to load route controls: ' + (e?.message || e));
+      } finally {
+        document.getElementById('controls-loading').classList.add('hidden');
+        document.getElementById('controls-content').classList.remove('hidden');
+      }
+      await historyPromise;
+    }
+
+    function formatRouteControlAuditEntry(entry) {
+      const resumed = entry.action === 'resumed';
+      const actionLabel = resumed ? 'Resumed' : 'Paused';
+      const actionClass = resumed ? 'activated' : 'deleted';
+      const method = entry.method || 'ALL';
+      const route = entry.routePattern || '';
+      const headline = `${actionLabel} · ${method} ${route}`;
+      const actorLine = `${escapeHtml(entry.changedBy || 'admin')} · ${fmtDate(entry.createdAt)}`;
+      const metaLines = [
+        ['Route', route || '—'],
+        ['Method', method],
+        ['Reason', entry.reason || '—'],
+      ];
+      const metaHtml = `<div class="audit-meta">${metaLines.map(([label, value]) =>
+        `<span><b>${escapeHtml(label)}:</b> ${escapeHtml(value)}</span>`
+      ).join('')}</div>`;
+      return `
+        <article class="card audit-card ${actionClass}">
+          <div class="audit-card-header">
+            <h3>${escapeHtml(headline)}</h3>
+            <span class="audit-action-tag">${escapeHtml(actionLabel)}</span>
+          </div>
+          <div class="audit-actor meta">${actorLine}</div>
+          ${metaHtml}
+        </article>
+      `;
+    }
+
+    function renderRouteHistory(data) {
+      const list = document.getElementById('route-audit-list');
+      const entries = data.entries || [];
+      const total = data.total || 0;
+      const maxPage = Math.max(1, Math.ceil(total / routeAuditLimit));
+      if (routeAuditPage > maxPage) routeAuditPage = maxPage;
+      const prevBtn = document.getElementById('btn-route-audit-prev');
+      const nextBtn = document.getElementById('btn-route-audit-next');
+      if (prevBtn) prevBtn.disabled = routeAuditPage <= 1;
+      if (nextBtn) nextBtn.disabled = routeAuditPage >= maxPage || total === 0;
+      const page = Math.min(data.page || routeAuditPage, maxPage);
+      document.getElementById('route-audit-page-info').textContent = total === 0
+        ? 'No events'
+        : `Page ${page} of ${maxPage} · ${total} event${total === 1 ? '' : 's'} total`;
+      list.innerHTML = entries.map(formatRouteControlAuditEntry).join('')
+        || '<p class="meta">No route changes yet.</p>';
+    }
+
+    async function loadRouteHistory() {
+      const data = await api(
+        `/internal/api/route-controls/audit?page=${routeAuditPage}&limit=${routeAuditLimit}`
+      );
+      renderRouteHistory(data);
+    }
+
+    const WILDCARD_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
+
+    // A pause past its auto-resume time no longer blocks anything.
+    function isActivePause(c) {
+      return c.isPaused && (!c.pausedUntil || new Date(c.pausedUntil) > new Date());
+    }
+
+    // An all-routes pause covers every endpoint too.
+    function isCovered(pattern, method) {
+      return controlsCache.some(c => isActivePause(c)
+        && (c.routePattern === pattern || c.routePattern === '*')
+        && (!c.method || c.method === method));
+    }
+
+    // Options are `METHOD|pattern`; already-paused endpoints are left out since
+    // they're resumed from the table below.
+    function populateRouteDropdown(routes) {
+      const sel = document.getElementById('ctrl-route');
+      const previous = sel.value;
+      sel.innerHTML = '';
+      const add = (value, label) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        sel.appendChild(opt);
+      };
+      if (!isCovered('*', null)) add('*', '* — ALL routes');
+      routes
+        .filter(r => r.pattern !== '*' && !isCovered(r.pattern, r.method))
+        .forEach(r => add(`${r.method}|${r.pattern}`, `${r.method} ${r.pattern}`));
+      if ([...sel.options].some(o => o.value === previous)) sel.value = previous;
+      populateMethodDropdown();
+    }
+
+    // Only the all-routes pause needs a method choice; every other option is
+    // already a single endpoint.
+    function populateMethodDropdown() {
+      const isWildcard = document.getElementById('ctrl-route').value === '*';
+      document.getElementById('ctrl-method-field').classList.toggle('hidden', !isWildcard);
+      const sel = document.getElementById('ctrl-method');
+      sel.innerHTML = '<option value="">All methods</option>';
+      WILDCARD_METHODS.filter(m => !isCovered('*', m)).forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        sel.appendChild(opt);
+      });
+    }
+
+    function formatUTC(iso) {
+      return iso ? toUTCInput(iso).replace('T', ' ') + ' UTC' : '—';
+    }
+
+    function renderControls(controls) {
+      const paused = controls.filter(isActivePause);
+      const tbody = document.getElementById('controls-body');
+      const table = document.getElementById('controls-table');
+      const empty = document.getElementById('controls-empty');
+      tbody.innerHTML = '';
+      if (paused.length === 0) {
+        table.classList.add('hidden');
+        empty.classList.remove('hidden');
+      } else {
+        empty.classList.add('hidden');
+        table.classList.remove('hidden');
+        paused.forEach(c => {
+          const tr = document.createElement('tr');
+          tr.style.borderBottom = '1px solid var(--border)';
+          const until = formatUTC(c.pausedUntil);
+          tr.innerHTML = `
+            <td style="padding:0.5rem 0.75rem;font-family:monospace;font-size:0.82rem">${escapeHtml(c.routePattern)}</td>
+            <td style="padding:0.5rem 0.75rem">${escapeHtml(c.method || 'ALL')}</td>
+            <td style="padding:0.5rem 0.75rem">${escapeHtml(c.reason)}</td>
+            <td style="padding:0.5rem 0.75rem">${escapeHtml(until)}</td>
+            <td style="padding:0.5rem 0.75rem">${escapeHtml(c.updatedBy)}</td>
+            <td style="padding:0.5rem 0.75rem">
+              <button class="secondary" style="font-size:0.8rem;padding:0.2rem 0.6rem">Resume</button>
+            </td>`;
+          tr.querySelector('button').addEventListener('click', () => resumeRoute(c.routePattern, c.method || null));
+          tbody.appendChild(tr);
+        });
+      }
+    }
+
+    function showControlForm() {
+      document.getElementById('control-form-shell').classList.remove('hidden');
+      document.getElementById('ctrl-error').classList.add('hidden');
+      document.getElementById('ctrl-error').textContent = '';
+    }
+    function hideControlForm() {
+      document.getElementById('control-form-shell').classList.add('hidden');
+    }
+
+    async function saveControl() {
+      const selected = document.getElementById('ctrl-route').value;
+      const [method, route] = selected === '*'
+        ? [document.getElementById('ctrl-method').value || null, '*']
+        : selected.split('|');
+      const reason = document.getElementById('ctrl-reason').value.trim();
+      const pausedUntilInput = document.getElementById('ctrl-paused-until').value;
+      const pausedUntil = pausedUntilInput ? fromUTCInput(pausedUntilInput) : null;
+      const errEl = document.getElementById('ctrl-error');
+
+      if (!selected) {
+        errEl.textContent = 'Every endpoint is already paused.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (!reason) {
+        errEl.textContent = 'Reason is required.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      try {
+        await api('/internal/api/route-controls', {
+          method: 'PUT',
+          body: JSON.stringify({ routePattern: route, method, isPaused: true, reason, pausedUntil }),
+        });
+        hideControlForm();
+        loadControls();
+      } catch(e) {
+        errEl.textContent = 'Error: ' + (e?.message || e);
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function resumeRoute(pattern, method) {
+      if (!confirm(`Resume ${method || 'ALL'} ${pattern}?`)) return;
+      try {
+        await api('/internal/api/route-controls', {
+          method: 'PUT',
+          body: JSON.stringify({ routePattern: pattern, method, isPaused: false, reason: 'Manually resumed' }),
+        });
+        loadControls();
+      } catch(e) {
+        showPageError('Failed to resume route: ' + (e?.message || e));
+      }
+    }
+
+    document.getElementById('btn-add-pause').addEventListener('click', () => {
+      document.getElementById('ctrl-reason').value = '';
+      document.getElementById('ctrl-paused-until').value = '';
+      showControlForm();
+    });
+    document.getElementById('btn-ctrl-cancel').addEventListener('click', hideControlForm);
+    document.getElementById('btn-ctrl-save').addEventListener('click', saveControl);
+    document.getElementById('btn-refresh-controls').addEventListener('click', loadControls);
+    document.getElementById('btn-route-audit-prev').addEventListener('click', () => {
+      if (routeAuditPage > 1) { routeAuditPage--; loadRouteHistory(); }
+    });
+    document.getElementById('btn-route-audit-next').addEventListener('click', () => {
+      const nextBtn = document.getElementById('btn-route-audit-next');
+      if (nextBtn.disabled) return;
+      routeAuditPage++;
+      loadRouteHistory();
+    });
+    document.getElementById('ctrl-route').addEventListener('change', populateMethodDropdown);
+
+    // Note: the tab click handler above already fires loadControls via data-tab='apicontrols'
   </script>
 </body>
 </html>
