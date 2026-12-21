@@ -8,6 +8,8 @@ const TREASURY_ID = "treasury.sputnik-dao.near";
 const DEPOSIT_ADDRESS = "deposit.intents.near";
 const NEP141_WNEAR_ASSET_ID = "nep141:wrap.near";
 const ONE_NEAR = "1000000000000000000000000";
+const USDC_NEAR_CONTRACT =
+    "17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1";
 
 function proposalWith(
     kind: Proposal["kind"],
@@ -71,7 +73,40 @@ function unpricedPaymentProposal(): Proposal {
     );
 }
 
+/** Same-chain FT payment: a Transfer of USDC on NEAR, no 1Click route. */
+function nearFtPaymentProposal(): Proposal {
+    return proposalWith(
+        {
+            Transfer: {
+                token_id: USDC_NEAR_CONTRACT,
+                receiver_id: "bob.near",
+                amount: "50000",
+            },
+        } as Proposal["kind"],
+        encodeToMarkdown({ notes: "rent" }),
+    );
+}
+
 describe("extractReceiptProposalData", () => {
+    it("uses the transferred token as the destination of a same-chain FT payment", () => {
+        const receipt = extractReceiptProposalData(
+            nearFtPaymentProposal(),
+            TREASURY_ID,
+        );
+
+        expect(receipt?.sourceTokenId).toBe(USDC_NEAR_CONTRACT);
+        expect(receipt?.destinationTokenId).toBe(USDC_NEAR_CONTRACT);
+    });
+
+    it("keeps native NEAR as the destination of a NEAR payment", () => {
+        const receipt = extractReceiptProposalData(
+            unpricedPaymentProposal(),
+            TREASURY_ID,
+        );
+
+        expect(receipt?.destinationTokenId).toBe("near");
+    });
+
     it("leaves an unrecorded swap USD figure absent so the quote fallback fires", () => {
         const receipt = extractReceiptProposalData(
             unpricedExchangeProposal(),
