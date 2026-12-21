@@ -16,6 +16,8 @@ pub enum ApiErrorCode {
     SponsorDailyLimit,
     NotAuthorized,
     RequestRejected,
+    /// The user's signed action expired before the relay could send it.
+    DelegateExpired,
     RpcUnavailable,
     TxStatusUnknown,
     TxFailed,
