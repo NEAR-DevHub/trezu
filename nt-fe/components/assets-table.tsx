@@ -96,16 +96,19 @@ function toUsd(rawAmount: Big.Big, decimals: number, price: number): number {
 
 function networkAvailableRaw(asset: NetworkAsset): Big.Big {
     if (asset.residency === "Staked") return Big(0);
-    if (asset.balance.type === "Vested") {
-        const staked = asset.balance.lockup.staked;
-        const nonStakedLocked = asset.balance.lockup.unvested.sub(staked);
-        const locked = nonStakedLocked.gt(0)
-            ? nonStakedLocked.add(asset.balance.lockup.storageLocked)
-            : asset.balance.lockup.storageLocked;
-        const available = asset.balance.lockup.total.sub(staked).sub(locked);
-        return available.gt(0) ? available : Big(0);
-    }
     return availableBalance(asset.balance);
+}
+
+// Everything a row holds outside staking, spendable or not. For a lockup this
+// can exceed locked + unlocked by the staking rewards not yet recorded.
+function networkAllocatedRaw(asset: NetworkAsset): Big.Big {
+    if (asset.balance.type === "Vested") {
+        const rest = asset.balance.lockup.total.sub(
+            asset.balance.lockup.staked,
+        );
+        return rest.gt(0) ? rest : Big(0);
+    }
+    return networkLockedRaw(asset).add(networkAvailableRaw(asset));
 }
 
 function networkAvailableRawForAvailableView(asset: NetworkAsset): Big.Big {
@@ -132,10 +135,9 @@ function networkLockedRaw(asset: NetworkAsset): Big.Big {
 // Locked bucket total: for lockups, everything not staked (including the
 // unlocked-but-not-withdrawn part) stays locked until it reaches the treasury.
 function networkLockedBucketRaw(asset: NetworkAsset): Big.Big {
-    const locked = networkLockedRaw(asset);
     return asset.residency === "Lockup"
-        ? locked.add(networkAvailableRaw(asset))
-        : locked;
+        ? networkAllocatedRaw(asset)
+        : networkLockedRaw(asset);
 }
 
 function networkEarningRaw(asset: NetworkAsset): Big.Big {
@@ -946,7 +948,7 @@ function LockedView({
             {(lockedNetworks ?? []).map((network) => {
                 const lockedRawNetwork = networkLockedRaw(network);
                 const unlockedRawNetwork = networkAvailableRaw(network);
-                const totalAllocated = lockedRawNetwork.add(unlockedRawNetwork);
+                const totalAllocated = networkAllocatedRaw(network);
                 const lockupInstanceLabel =
                     (ftLockupInstanceCount ?? 0) > 1 && network.lockupInstanceId
                         ? network.lockupInstanceId.replace(
@@ -1914,10 +1916,9 @@ export function AssetsTable({ aggregatedTokens }: Props) {
                                         : Big(0),
                                 );
                             const allocatedLockedAmount =
-                                sumTokenAmountsByNetwork(lockedNetworks, (n) =>
-                                    networkLockedRaw(n).add(
-                                        networkAvailableRaw(n),
-                                    ),
+                                sumTokenAmountsByNetwork(
+                                    lockedNetworks,
+                                    networkAllocatedRaw,
                                 );
                             const hasLockedEarningNotice =
                                 view === "locked" &&
@@ -1952,7 +1953,10 @@ export function AssetsTable({ aggregatedTokens }: Props) {
                                 networkAvailableRaw,
                             );
                             const totalAllocatedAmount =
-                                lockedAmount.add(unlockedAmount);
+                                sumTokenAmountsByNetwork(
+                                    lockedNetworks,
+                                    networkAllocatedRaw,
+                                );
                             const lockedUsd = lockedNetworks.reduce(
                                 (sum, n) =>
                                     sum +
@@ -1973,7 +1977,16 @@ export function AssetsTable({ aggregatedTokens }: Props) {
                                     ),
                                 0,
                             );
-                            const totalAllocatedUsd = lockedUsd + unlockedUsd;
+                            const totalAllocatedUsd = lockedNetworks.reduce(
+                                (sum, n) =>
+                                    sum +
+                                    toUsd(
+                                        networkAllocatedRaw(n),
+                                        n.decimals,
+                                        n.price,
+                                    ),
+                                0,
+                            );
 
                             const earningAmount = sumTokenAmountsByNetwork(
                                 earningNetworks,
