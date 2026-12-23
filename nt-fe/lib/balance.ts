@@ -9,6 +9,8 @@ export interface LockupBalance {
     unstakedBalance: Big;
     canWithdraw: boolean;
     stakingPoolId?: string;
+    /** The most the lockup contract lets the owner transfer now. */
+    liquidOwnersBalance?: Big;
 }
 
 export interface StakingPoolAccountInfo {
@@ -39,6 +41,7 @@ interface LockupBalanceRaw {
     unstakedBalance: string;
     canWithdraw: boolean;
     stakingPoolId?: string;
+    liquidOwnersBalance?: string | null;
 }
 
 interface StakingPoolAccountInfoRaw {
@@ -89,6 +92,10 @@ export function transformBalance(raw: BalanceRaw): {
             unstakedBalance: Big(raw.Vested.unstakedBalance),
             canWithdraw: raw.Vested.canWithdraw,
             stakingPoolId: raw.Vested.stakingPoolId,
+            liquidOwnersBalance:
+                raw.Vested.liquidOwnersBalance != null
+                    ? Big(raw.Vested.liquidOwnersBalance)
+                    : undefined,
         };
         return {
             balance: { type: "Vested", lockup },
@@ -145,9 +152,17 @@ export function availableBalance(balance: Balance): Big {
         const restriction = balance.lockup.unvested.lt(balance.lockup.staked)
             ? balance.lockup.staked
             : balance.lockup.unvested;
-        const available = balance.lockup.total
+        let available = balance.lockup.total
             .sub(restriction)
             .sub(balance.lockup.storageLocked);
+        // The sum above counts staking rewards the contract has not recorded
+        // yet, which it refuses to transfer. Unstaked NEAR in the pool stays
+        // in, as above: callers that need the on-account part subtract it.
+        const { liquidOwnersBalance, unstakedBalance } = balance.lockup;
+        if (liquidOwnersBalance) {
+            const limit = liquidOwnersBalance.add(unstakedBalance);
+            if (limit.lt(available)) available = limit;
+        }
         return available.gt(Big(0)) ? available : Big(0);
     }
     return Big(0);
