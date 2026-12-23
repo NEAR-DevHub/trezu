@@ -163,6 +163,11 @@ pub struct LockupBalance {
     pub unstaked_balance: NearToken,
     pub can_withdraw: bool,
     pub staking_pool_id: Option<AccountId>,
+    /// The most the lockup contract lets the owner transfer now
+    /// (`get_liquid_owners_balance`). It can be lower than what the fields
+    /// above add up to: the contract does not count staking rewards until
+    /// `refresh_staking_pool_balance` records them.
+    pub liquid_owners_balance: Option<NearToken>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -220,6 +225,8 @@ pub fn blockchain_lockup_builder(
                     can_withdraw: staking_account.data.can_withdraw,
                     total_allocated: lockup_original_amount,
                     staking_pool_id: Some(pool_account_id.clone()),
+                    // Read on its own: a multi-query takes three at most.
+                    liquid_owners_balance: None,
                 }
             },
         )
@@ -250,15 +257,21 @@ pub async fn fetch_lockup_balance_of_account(
     state
         .cache
         .cached(CacheTier::ShortTerm, cache_key, async move {
-            blockchain_lockup_builder(
+            let balance = blockchain_lockup_builder(
                 lockup_contract.lockup_information.lockup_amount,
                 lockup_account_id.clone(),
                 staking_pool_id.clone(),
             )
-            .fetch_from(&network)
-            .await
-            .map_err(|e| ContractReadError::from(e).into_http("lockup_balance"))
-            .map(Some)
+            .fetch_from(&network);
+            let liquid = near_api::Contract(lockup_account_id.clone())
+                .call_function("get_liquid_owners_balance", ())
+                .read_only::<NearToken>()
+                .fetch_from(&network);
+            let (balance, liquid) = tokio::join!(balance, liquid);
+            let into_http = |e: ContractReadError| e.into_http("lockup_balance");
+            let mut balance = balance.map_err(|e| into_http(e.into()))?;
+            balance.liquid_owners_balance = Some(liquid.map_err(|e| into_http(e.into()))?.data);
+            Ok::<_, (StatusCode, String)>(Some(balance))
         })
         .await
 }

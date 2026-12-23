@@ -766,6 +766,7 @@ mod tests {
                     unstaked_balance: NearToken::from_yoctonear(0),
                     can_withdraw: false,
                     staking_pool_id: None,
+                    liquid_owners_balance: None,
                 }),
                 decimals: 24,
                 price: "3".to_string(),
